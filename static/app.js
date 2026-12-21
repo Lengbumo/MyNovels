@@ -1,0 +1,1567 @@
+/* =====================================================================
+   我的写作台 · 前端逻辑（原生 JavaScript，无任何外部依赖）
+   ===================================================================== */
+(() => {
+  'use strict';
+
+  // ------------------------------------------------------------------
+  // 工具
+  // ------------------------------------------------------------------
+  const $ = (sel, el = document) => el.querySelector(sel);
+  const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function fmt(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+  function pad2(n) { return String(n || 0).padStart(2, '0'); }
+  function nowHM() { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+  function countWordsClient(text) {
+    return String(text || '')
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/[#>*`_\-\[\]()|~]/g, '')
+      .replace(/\s+/g, '').length;
+  }
+
+  async function api(path, opts = {}) {
+    const init = { method: opts.method || 'GET', headers: {} };
+    if (opts.body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (e) {
+      const err = new Error('连不上本地服务了，请确认「我的写作台」还开着，然后刷新页面。');
+      err.status = 0; throw err;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* 忽略非 JSON */ }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || `请求失败（${res.status}）`);
+      err.status = res.status; throw err;
+    }
+    return data;
+  }
+
+  const modal = $('#modal');
+  const modalCard = $('#modalCard');
+
+  function openModal(html, onMount) {
+    modalCard.innerHTML = html;
+    if (!modal.open) modal.showModal();
+    $$('[data-close]', modalCard).forEach(b => b.addEventListener('click', () => modal.close()));
+    if (onMount) onMount(modalCard);
+    const first = modalCard.querySelector('input:not([type=hidden]), textarea');
+    if (first) setTimeout(() => { try { first.focus(); } catch (e) {} }, 40);
+  }
+  function closeModal() { if (modal.open) modal.close(); }
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.close(); });
+
+  function toast(msg, opts = {}) {
+    const root = $('#toastRoot');
+    const el = document.createElement('div');
+    el.className = 'toast' + (opts.type === 'error' ? ' error' : '');
+    const text = document.createElement('span');
+    text.textContent = msg;
+    el.appendChild(text);
+    if (opts.action && opts.action.label) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = opts.action.label;
+      b.addEventListener('click', () => { el.remove(); opts.action.onClick(); });
+      el.appendChild(b);
+    }
+    root.appendChild(el);
+    const ms = opts.duration != null ? opts.duration : (opts.action ? 10000 : 3800);
+    setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 240); }, ms);
+  }
+
+  // ------------------------------------------------------------------
+  // 主题
+  // ------------------------------------------------------------------
+  const THEMES = ['paper', 'bamboo', 'night'];
+  const THEME_NAMES = { paper: '宣纸', bamboo: '竹青', night: '夜灯' };
+  function applyTheme(t) {
+    if (!THEMES.includes(t)) t = 'paper';
+    state.theme = t;
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem('mn-theme', t); } catch (e) {}
+  }
+  function cycleTheme() {
+    const idx = THEMES.indexOf(state.theme);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    applyTheme(next);
+    toast(`已换成「${THEME_NAMES[next]}」纸色`);
+  }
+
+  // ------------------------------------------------------------------
+  // 状态
+  // ------------------------------------------------------------------
+  const state = {
+    view: 'shelf',
+    books: [],
+    ai: { engines: [], default: null },
+    book: null,
+    doc: null,
+    dirty: false,
+    saving: false,
+    saveTimer: null,
+    theme: 'paper',
+    sidebarOpen: true,
+    outlineOpen: true,
+    aiEngine: null,
+    lastPack: null,
+    lastApply: null,
+    outlineHeadings: [],
+    outlineTimer: null,
+    assistant: {
+      kind: 'outline',
+      open: typeof window !== 'undefined' ? window.innerWidth > 1180 : true,
+      busy: false,
+    },
+  };
+  try { state.theme = localStorage.getItem('mn-theme') || 'paper'; } catch (e) {}
+  try { state.sidebarOpen = localStorage.getItem('mn-sidebar-open') !== '0'; } catch (e) {}
+  try { state.outlineOpen = localStorage.getItem('mn-outline-open') !== '0'; } catch (e) {}
+  try { state.aiEngine = localStorage.getItem('mn-ai-engine') || null; } catch (e) {}
+  try {
+    const v = localStorage.getItem('mn-assistant-open');
+    if (v === '1' || v === '0') state.assistant.open = v === '1' && (typeof window === 'undefined' || window.innerWidth > 860);
+  } catch (e) {}
+
+  const ASSISTANT_COPY = {
+    outline: { apply: '存进《当前进度》' },
+    continue: { apply: '追加到本章末尾' },
+    polish: { apply: '替换本章正文' },
+  };
+
+  // ------------------------------------------------------------------
+  // 书架
+  // ------------------------------------------------------------------
+  function coverClass(name) {
+    let h = 0;
+    for (const ch of String(name || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return 'cover-' + (h % 6);
+  }
+
+  function renderShelf() {
+    state.view = 'shelf';
+    document.body.dataset.view = 'shelf';
+    $('#shelfView').hidden = false;
+    $('#workspaceView').hidden = true;
+    $('#topbarMid').innerHTML = '';
+    $('#saveState').hidden = true;
+    $('#assistantBtn').hidden = true;
+    $('#menuBtn').hidden = true;
+    document.title = '我的写作台';
+    closeMobileSidebar();
+
+    let html = '';
+    for (const b of state.books) {
+      html += `
+      <article class="book-card">
+        <button class="cover-btn ${coverClass(b.name)}" data-book="${esc(b.name)}" aria-label="打开《${esc(b.title)}》">
+          <span class="cover-genre">${esc(b.genre)}</span>
+          <span class="cover-title">${esc(b.title)}</span>
+          <span class="cover-bottom">
+            <span class="cover-info">${b.chapter_count ? `${b.chapter_count} 章 · ${fmt(b.total_words)} 字` : '还没有章节'}</span>
+            <span class="cover-seal" aria-hidden="true">稿</span>
+          </span>
+        </button>
+        <button class="cover-del" data-del="${esc(b.name)}" title="删除这本书" aria-label="删除《${esc(b.title)}》">
+          <svg class="icon"><use href="#i-trash"/></svg>
+        </button>
+        <div class="book-meta">
+          <span>${b.chapter_count} 章</span><span class="dot">·</span>
+          <span>${fmt(b.total_words)} 字</span><span class="dot">·</span>
+          <span>${esc(b.updated_text)}</span>
+        </div>
+      </article>`;
+    }
+    html += `
+      <button class="new-card" id="newBookCard" type="button">
+        <span class="new-plus"><svg class="icon"><use href="#i-plus"/></svg></span>
+        <span class="new-title">新建一本书</span>
+        <span class="new-sub">想个名字，就能开写</span>
+      </button>`;
+    $('#shelfGrid').innerHTML = html;
+  }
+
+  async function refreshBootstrap() {
+    const data = await api('/api/bootstrap');
+    state.books = data.books;
+    state.ai = data.ai;
+    initAiEngineSelect();
+    applyAssistantOpen();
+  }
+
+  // ------------------------------------------------------------------
+  // 打开 / 关闭作品
+  // ------------------------------------------------------------------
+  function renderWorkspaceShell() {
+    const b = state.book;
+    document.title = `《${b.title}》 · 我的写作台`;
+    $('#sideTitle').textContent = b.title;
+    $('#sideGenre').textContent = b.genre;
+    renderNav();
+  }
+
+  function renderNav() {
+    const book = state.book;
+    if (!book) return;
+    const active = state.doc ? state.doc.path : '';
+    const pending = book.pending_foreshadows_list || [];
+    const iconFor = (p) => p.startsWith('00') ? 'book' : p.startsWith('01') ? 'users' : p.startsWith('02') ? 'thread' : p.startsWith('03') ? 'progress' : p.startsWith('05') ? 'rules' : 'book';
+
+    let html = `<p class="side-label">书稿档案</p>`;
+    for (const c of book.core) {
+      html += `<button type="button" class="nav-item ${c.path === active ? 'active' : ''}" data-path="${esc(c.path)}">
+        <svg class="icon"><use href="#i-${iconFor(c.path)}"/></svg>
+        <span class="nav-text">${esc(c.label)}</span>
+        ${c.path.startsWith('02-') && pending.length ? `<span class="nav-badge">${pending.length}</span>` : ''}
+      </button>`;
+    }
+    html += `<div class="side-label-row"><p class="side-label">正文</p>
+      <button type="button" class="mini-add" id="newChapterBtn"><svg class="icon"><use href="#i-plus"/></svg>新章节</button></div>`;
+    if (!book.chapters.length) {
+      html += `<p class="side-empty">还没有正文。点上面「新章节」，写下第一章吧。</p>`;
+    } else {
+      html += `<div class="chapter-list">`;
+      for (const c of book.chapters) {
+        html += `<button type="button" class="nav-item chapter ${c.path === active ? 'active' : ''}" data-path="${esc(c.path)}" title="${esc(c.title)}">
+          <span class="ch-num">${c.num ? pad2(c.num) : '·'}</span>
+          <span class="ch-title">${esc(c.title)}</span>
+          ${c.status === '定稿' ? `<span class="ch-done" title="已定稿"><svg class="icon"><use href="#i-check"/></svg></span>` : ''}
+          <span class="ch-words">${c.words ? fmt(c.words) : ''}</span>
+        </button>`;
+      }
+      html += `</div>`;
+    }
+    $('#sideNav').innerHTML = html;
+
+    const fs = $('#sideForeshadow');
+    if (pending.length) {
+      fs.innerHTML = `<div class="fs-head"><span>待回收伏笔</span><b>${pending.length}</b></div>` +
+        pending.slice(0, 3).map(r => `<div class="fs-item"><b>${esc(r.id)}</b><span>${esc(r.content)}</span></div>`).join('') +
+        (pending.length > 3 ? `<p class="fs-more">还有 ${pending.length - 3} 条，点开《伏笔与时间线》查看</p>` : '');
+      fs.style.cursor = 'pointer';
+      fs.title = '点开《伏笔与时间线》';
+    } else {
+      fs.innerHTML = '';
+      fs.style.cursor = 'default';
+      fs.title = '';
+    }
+    $('#sideFoot').innerHTML = `<span>共 ${book.chapter_count} 章</span><span>${fmt(book.total_words)} 字</span>`;
+  }
+
+  async function openBook(name) {
+    if (state.doc && state.dirty) await saveNow();
+    try {
+      const data = await api('/api/books/' + encodeURIComponent(name));
+      state.book = data.book;
+      state.doc = null;
+      state.dirty = false;
+      state.lastPack = null;
+      state.lastApply = null;
+      state.view = 'workspace';
+      try { localStorage.setItem('mn-last-book', name); } catch (e) {}
+
+      document.body.dataset.view = 'workspace';
+      $('#shelfView').hidden = true;
+      $('#workspaceView').hidden = false;
+      $('#topbarMid').innerHTML = `<span class="topbar-book">《${esc(state.book.title)}》</span>`;
+      $('#saveState').hidden = false;
+      $('#assistantBtn').hidden = false;
+      $('#menuBtn').hidden = false;
+      $('#packMeta').textContent = '';
+      renderWorkspaceShell();
+
+      const all = [...state.book.core.map(c => c.path), ...state.book.chapters.map(c => c.path)];
+      let saved = null;
+      try { saved = localStorage.getItem('mn-doc:' + name); } catch (e) {}
+      const target = (saved && all.includes(saved)) ? saved : all[0];
+      if (target) await openDoc(target);
+      applyAssistantOpen();
+      applySidebarOpen();
+    } catch (e) {
+      toast(e.message, { type: 'error' });
+    }
+  }
+
+  async function goShelf() {
+    if (state.doc && state.dirty) await saveNow();
+    try { await refreshBootstrap(); } catch (e) {}
+    state.book = null; state.doc = null; state.dirty = false;
+    renderShelf();
+  }
+
+  // ------------------------------------------------------------------
+  // 文档
+  // ------------------------------------------------------------------
+  function stripHeadingTitle(heading) {
+    const h = String(heading || '').replace(/^#\s*/, '').trim();
+    const m = h.match(/^第\s*\d+\s*章[\s·\-—:：]*/);
+    return m ? h.slice(m[0].length).trim() : h;
+  }
+
+  function updateDocHeader() {
+    const doc = state.doc;
+    if (!doc) { $('#docKind').textContent = ''; $('#docTitle').textContent = ''; $('#docActions').innerHTML = ''; return; }
+    const actions = $('#docActions');
+    if (doc.is_chapter) {
+      const chapter = state.book.chapters.find(c => c.path === doc.path);
+      const num = chapter ? chapter.num : 0;
+      const status = chapter ? chapter.status : '草稿';
+      const title = (chapter && chapter.title) || stripHeadingTitle(doc.heading) || '未命名';
+      $('#docKind').textContent = `第 ${pad2(num)} 章 · ${status}`;
+      $('#docTitle').textContent = title;
+      actions.innerHTML = `
+        <button type="button" class="btn btn-ghost btn-sm" id="renameBtn"><svg class="icon"><use href="#i-pencil"/></svg><span class="long-label">改标题</span></button>
+        <button type="button" class="btn ${status === '定稿' ? 'btn-ghost' : 'btn-primary'} btn-sm" id="completeBtn" ${status === '定稿' ? 'disabled' : ''}><svg class="icon"><use href="#i-check"/></svg>${status === '定稿' ? '已定稿' : '完成本章'}</button>`;
+    } else {
+      const core = state.book.core.find(c => c.path === doc.path);
+      $('#docKind').textContent = '书稿档案 · 直接改字就行';
+      $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
+      actions.innerHTML = '';
+    }
+  }
+
+  /** 把文档内容装进对应的编辑器：章节用纯文本稿纸，档案用所见即所得排版。 */
+  function showDocContent(doc) {
+    const ed = $('#editor'), rich = $('#richEditor'), tb = $('#richToolbar');
+    if (doc.is_chapter) {
+      ed.value = doc.body || '';
+      ed.hidden = false;
+      rich.hidden = true;
+      rich.innerHTML = '';
+      tb.hidden = true;
+      autoGrow();
+    } else {
+      rich.innerHTML = renderMarkdown(doc.body || '');
+      rich.hidden = false;
+      tb.hidden = false;
+      ed.hidden = true;
+    }
+    updateDocOutline(true);
+  }
+
+  async function openDoc(path, preloaded = null) {
+    if (state.doc && state.dirty) await saveNow();
+    try {
+      const doc = preloaded || (await api(`/api/books/${encodeURIComponent(state.book.name)}/file?path=${encodeURIComponent(path)}`)).doc;
+      state.doc = doc;
+      state.dirty = false;
+      try { localStorage.setItem('mn-doc:' + state.book.name, doc.path); } catch (e) {}
+
+      showDocContent(doc);
+      updateDocHeader();
+      updateWordStatus();
+      setSaveState('saved', doc.updated_at);
+      renderNav();
+      updateAssistantState();
+      $('#paperWrap').scrollTop = 0;
+      closeMobileSidebar();
+    } catch (e) {
+      toast(e.message, { type: 'error' });
+    }
+  }
+
+  function autoGrow() {
+    const ed = $('#editor');
+    if (!ed || ed.hidden) return;
+    ed.style.height = 'auto';
+    const min = Math.max(420, window.innerHeight - 270);
+    ed.style.height = Math.max(ed.scrollHeight + 6, min) + 'px';
+  }
+
+  function updateWordStatus() {
+    if (!state.doc) return;
+    const wc = countWordsClient(currentBodyText());
+    $('#wordCount').textContent = `约 ${fmt(wc)} 字`;
+    const sb = $('.statusbar');
+    if (state.doc.is_chapter) {
+      sb.classList.remove('no-goal');
+      const target = state.book.target_words || 3000;
+      const pct = Math.min(100, Math.round(wc / target * 100));
+      $('#goalText').textContent = `目标 ${fmt(target)} 字`;
+      $('#goalFill').style.width = pct + '%';
+      $('#goalBar').classList.toggle('done', wc >= target);
+    } else {
+      sb.classList.add('no-goal');
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 保存
+  // ------------------------------------------------------------------
+  function composeRaw() {
+    const d = state.doc;
+    const pre = d.prefix ? d.prefix.replace(/\n*$/, '\n\n') : '';
+    if (d.is_chapter) {
+      const head = d.heading || '';
+      return pre + (head ? head + '\n\n' : '') + $('#editor').value;
+    }
+    return pre + editableToMarkdown($('#richEditor'));
+  }
+
+  function setSaveState(kind, detail) {
+    const el = $('#saveState');
+    if (!el) return;
+    el.hidden = false;
+    el.className = 'save-state ' + kind;
+    if (kind === 'saving') el.textContent = '保存中…';
+    else if (kind === 'saved') el.textContent = '已保存 ' + (detail && /\d{2}:\d{2}/.test(detail) && !/[年月]/.test(detail) ? detail : nowHM());
+    else if (kind === 'dirty') el.textContent = '还没保存…';
+    else if (kind === 'error') el.textContent = '保存失败，点这里重试';
+  }
+
+  function scheduleSave() {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(() => { saveNow(); }, 900);
+  }
+
+  async function saveNow(force = false) {
+    if (!state.doc) return true;
+    if (state.saving) return true;
+    if (!state.dirty && !force) return true;
+    const d = state.doc;
+    const text = composeRaw();
+    clearTimeout(state.saveTimer); state.saveTimer = null;
+    state.saving = true;
+    setSaveState('saving');
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(state.book.name)}/file`, {
+        method: 'PUT',
+        body: { path: d.path, text, base_version: force ? null : d.version },
+      });
+      // 只更新当前文档的版本信息（期间可能切换了文档，但保存请求是串行的）
+      if (state.doc && state.doc.path === d.path) {
+        state.doc.version = res.doc.version;
+        state.doc.text = res.doc.text;
+        state.doc.prefix = res.doc.prefix;
+        state.doc.heading = res.doc.heading;
+        state.doc.words = res.doc.words;
+        state.doc.cn = res.doc.cn;
+        state.dirty = false;
+        setSaveState('saved');
+      }
+      const chapter = state.book && state.book.chapters.find(c => c.path === d.path);
+      if (chapter) { chapter.words = res.doc.words; chapter.cn = res.doc.cn; }
+      if (state.book) state.book.total_words = state.book.chapters.reduce((s, c) => s + (c.words || 0), 0);
+      if (state.book) renderNav();
+      updateWordStatus();
+      return true;
+    } catch (e) {
+      if (e.status === 409) { showConflictModal(); return false; }
+      setSaveState('error');
+      toast(e.message || '保存失败', { type: 'error' });
+      return false;
+    } finally {
+      state.saving = false;
+    }
+  }
+
+  function showConflictModal() {
+    openModal(`<h2>这个文件刚在别处被改过了</h2>
+      <p class="modal-text">可能是你在别的窗口或别的地方动过它。为了不弄丢稿子，自动保存已经先停下来了。你想怎么办？</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>先不处理</button>
+        <button type="button" class="btn btn-ghost" id="conflictReload">看最新的内容</button>
+        <button type="button" class="btn btn-primary" id="conflictOverwrite">用我这里的覆盖</button>
+      </div>`, (root) => {
+      root.querySelector('#conflictReload').addEventListener('click', () => { closeModal(); state.dirty = false; openDoc(state.doc.path); });
+      root.querySelector('#conflictOverwrite').addEventListener('click', () => { closeModal(); saveNow(true); });
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // 实时排版：Markdown ⇄ 可编辑 HTML（档案页所见即所得，直接改文字）
+  // ------------------------------------------------------------------
+  function renderMarkdown(src) {
+    const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    let para = [];
+    const inline = (s) => esc(s)
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>');
+    const flushPara = () => { if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; } };
+
+    const listLine = (l) => {
+      const m = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (!m) return null;
+      return { indent: m[1].replace(/\t/g, '  ').length, ordered: /\d/.test(m[2]), text: m[3] };
+    };
+    const buildList = (items) => {
+      let html = '';
+      const stack = [];
+      const closeLi = () => {
+        const top = stack[stack.length - 1];
+        if (top && top.openLi) { html += '</li>'; top.openLi = false; }
+      };
+      for (const it of items) {
+        while (stack.length && it.indent < stack[stack.length - 1].indent) {
+          closeLi(); html += '</' + stack.pop().tag + '>';
+        }
+        if (!stack.length || it.indent > stack[stack.length - 1].indent) {
+          const tag = it.ordered ? 'ol' : 'ul';
+          stack.push({ indent: it.indent, tag, openLi: false });
+          html += '<' + tag + '>';
+        } else {
+          closeLi();
+        }
+        html += '<li>' + inline(it.text);
+        stack[stack.length - 1].openLi = true;
+      }
+      while (stack.length) { closeLi(); html += '</' + stack.pop().tag + '>'; }
+      return html;
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^```/.test(line.trim())) {
+        flushPara(); const buf = []; i++;
+        while (i < lines.length && !/^```/.test(lines[i].trim())) { buf.push(lines[i]); i++; }
+        i++; out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>'); continue;
+      }
+      if (!line.trim()) { flushPara(); i++; continue; }
+      let m;
+      if ((m = line.match(/^(#{1,3})\s+(.*)$/))) {
+        flushPara(); const lvl = m[1].length;
+        out.push(`<h${lvl}>${inline(m[2])}</h${lvl}>`); i++; continue;
+      }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); out.push('<hr>'); i++; continue; }
+      if (/^\s*>/.test(line)) {
+        flushPara(); const buf = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, '')); i++; }
+        out.push('<blockquote>' + buf.map(inline).join('<br>') + '</blockquote>'); continue;
+      }
+      if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('-') && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+        flushPara();
+        const parseRow = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+        const head = parseRow(line); i += 2; const rows = [];
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(parseRow(lines[i])); i++; }
+        out.push('<table><thead><tr>' + head.map(c => `<th>${inline(c)}</th>`).join('') + '</tr></thead><tbody>' +
+          rows.map(r => '<tr>' + r.map(c => `<td>${inline(c)}</td>`).join('') + '</tr>').join('') + '</tbody></table>');
+        continue;
+      }
+      if (listLine(line)) {
+        flushPara();
+        const items = [];
+        while (i < lines.length) { const it = listLine(lines[i]); if (!it) break; items.push(it); i++; }
+        out.push(buildList(items)); continue;
+      }
+      para.push(line); i++;
+    }
+    flushPara();
+    return out.join('\n');
+  }
+
+  /** 把 contenteditable 里的排版结果转回 Markdown（只支持档案用到的那些格式）。 */
+  function editableToMarkdown(root) {
+    const lines = [];
+    const childrenToMd = (node) => Array.from(node.childNodes).map(nodeToMd).join('');
+    const nodeToMd = (node) => {
+      if (node.nodeType === 3) return node.nodeValue.replace(/\u00a0/g, ' ');
+      if (node.nodeType !== 1) return '';
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'br') return '\n';
+      if (tag === 'strong' || tag === 'b') { const t = childrenToMd(node).trim(); return t ? '**' + t + '**' : ''; }
+      if (tag === 'em' || tag === 'i') { const t = childrenToMd(node).trim(); return t ? '*' + t + '*' : ''; }
+      if (tag === 'code') return '`' + node.textContent + '`';
+      return childrenToMd(node);
+    };
+    const inlineOf = (node) => childrenToMd(node).replace(/\n+$/g, '');
+    const escapeCell = (s) => String(s || '').replace(/\n+/g, ' ').replace(/\|/g, '｜').trim();
+
+    const serializeList = (listEl, depth) => {
+      const ordered = listEl.tagName.toLowerCase() === 'ol';
+      let idx = 1;
+      for (const li of Array.from(listEl.children)) {
+        if (li.tagName.toLowerCase() !== 'li') continue;
+        let text = '';
+        const nested = [];
+        for (const cn of Array.from(li.childNodes)) {
+          if (cn.nodeType === 1 && ['ul', 'ol'].includes(cn.tagName.toLowerCase())) nested.push(cn);
+          else text += nodeToMd(cn);
+        }
+        text = text.replace(/\n+/g, ' ').trim();
+        lines.push('  '.repeat(depth) + (ordered ? (idx + '.') : '-') + ' ' + text);
+        for (const n of nested) serializeList(n, depth + 1);
+        idx++;
+      }
+    };
+
+    const serializeTable = (table) => {
+      const rows = Array.from(table.querySelectorAll('tr'));
+      if (!rows.length) return;
+      const cellsOf = (tr) => Array.from(tr.children).map(c => escapeCell(childrenToMd(c)));
+      const head = cellsOf(rows[0]);
+      if (!head.length) return;
+      const width = head.length;
+      const pad = (cells) => { while (cells.length < width) cells.push(''); return cells.slice(0, width); };
+      lines.push('| ' + pad(head).join(' | ') + ' |');
+      lines.push('| ' + head.map(() => ':---').join(' | ') + ' |');
+      for (let r = 1; r < rows.length; r++) lines.push('| ' + pad(cellsOf(rows[r])).join(' | ') + ' |');
+    };
+
+    const walkBlocks = (container) => {
+      for (const node of Array.from(container.childNodes)) {
+        if (node.nodeType === 3) {
+          const t = node.nodeValue.replace(/\u00a0/g, ' ').trim();
+          if (t) lines.push(t, '');
+          continue;
+        }
+        if (node.nodeType !== 1) continue;
+        const tag = node.tagName.toLowerCase();
+        if (tag === 'h1') lines.push('# ' + inlineOf(node).trim(), '');
+        else if (tag === 'h2') lines.push('## ' + inlineOf(node).trim(), '');
+        else if (tag === 'h3' || tag === 'h4') lines.push('### ' + inlineOf(node).trim(), '');
+        else if (tag === 'ul' || tag === 'ol') { serializeList(node, 0); lines.push(''); }
+        else if (tag === 'blockquote') { inlineOf(node).split('\n').forEach(l => lines.push('> ' + l.trim())); lines.push(''); }
+        else if (tag === 'hr') lines.push('---', '');
+        else if (tag === 'table') { serializeTable(node); lines.push(''); }
+        else if (tag === 'pre') lines.push('```', node.textContent.replace(/\n$/, ''), '```', '');
+        else if (tag === 'p' || tag === 'div') {
+          const hasBlock = Array.from(node.children).some(c => ['p', 'div', 'h1', 'h2', 'h3', 'ul', 'ol', 'table', 'blockquote'].includes(c.tagName.toLowerCase()));
+          if (hasBlock) walkBlocks(node);
+          else lines.push(inlineOf(node), '');
+        }
+        else if (tag === 'br') { /* 顶层 br 忽略 */ }
+        else lines.push(inlineOf(node), '');
+      }
+    };
+    walkBlocks(root);
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').replace(/\s+$/, '') + '\n';
+  }
+
+  // ---------- 实时排版的输入与工具条 ----------
+  function currentBodyText() {
+    if (!state.doc) return '';
+    return state.doc.is_chapter ? $('#editor').value : editableToMarkdown($('#richEditor'));
+  }
+
+  function richInput() {
+    state.dirty = true;
+    setSaveState('dirty');
+    updateWordStatus();
+    scheduleSave();
+    clearTimeout(state.outlineTimer);
+    state.outlineTimer = setTimeout(() => updateDocOutline(false), 350);
+  }
+
+  function currentSelectionBlock() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    let node = sel.anchorNode;
+    if (!node) return null;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !$('#richEditor').contains(el)) return null;
+    return { sel, el };
+  }
+
+  function setBlockTag(tag) {
+    const cur = currentSelectionBlock();
+    if (!cur) { toast('先点一下要改的那段文字，再选格式'); return; }
+    const block = cur.el.closest('h1,h2,h3,h4,p,div,li,blockquote');
+    if (!block || !$('#richEditor').contains(block)) return;
+    if (block.tagName.toLowerCase() === 'li') { toast('列表里的文字不能直接改成标题，可以把光标放到列表外面再试'); return; }
+    if (block.tagName.toLowerCase() === tag) return;
+    const el = document.createElement(tag);
+    while (block.firstChild) el.appendChild(block.firstChild);
+    block.replaceWith(el);
+    const range = document.createRange();
+    range.selectNodeContents(el); range.collapse(false);
+    cur.sel.removeAllRanges(); cur.sel.addRange(range);
+    richInput();
+  }
+
+  function addTableRow() {
+    const cur = currentSelectionBlock();
+    if (!cur) { toast('先把光标点进表格里，再点「＋ 表格行」'); return; }
+    const cell = cur.el.closest('td,th');
+    if (!cell) { toast('先把光标点进表格里，再点「＋ 表格行」'); return; }
+    const tr = cell.closest('tr');
+    const table = cell.closest('table');
+    const cols = Math.max(1, table.rows[0] ? table.rows[0].cells.length : 6);
+    const newTr = document.createElement('tr');
+    for (let i = 0; i < cols; i++) { const td = document.createElement('td'); td.innerHTML = '<br>'; newTr.appendChild(td); }
+    if (tr.closest('thead')) {
+      let tbody = table.tBodies[0];
+      if (!tbody) { tbody = document.createElement('tbody'); table.appendChild(tbody); }
+      tbody.insertBefore(newTr, tbody.firstChild);
+    } else {
+      tr.parentNode.insertBefore(newTr, tr.nextSibling);
+    }
+    const range = document.createRange();
+    range.setStart(newTr.cells[0], 0); range.collapse(true);
+    cur.sel.removeAllRanges(); cur.sel.addRange(range);
+    richInput();
+  }
+
+  function onRichToolbar(e) {
+    const btn = e.target.closest('button[data-tb]');
+    if (!btn) return;
+    const act = btn.dataset.tb;
+    if (act === 'bold') {
+      const cur = currentSelectionBlock();
+      if (!cur) { toast('先选中要加粗的文字，再点「加粗」'); return; }
+      if (cur.sel.isCollapsed) { toast('先选中要加粗的文字，再点「加粗」'); return; }
+      document.execCommand('bold');
+      richInput();
+    } else if (act === 'h2' || act === 'h3' || act === 'p') {
+      setBlockTag(act);
+    } else if (act === 'ul' || act === 'ol') {
+      const cur = currentSelectionBlock();
+      if (!cur) { toast('先点一下要变成列表的文字，再选列表'); return; }
+      document.execCommand(act === 'ul' ? 'insertUnorderedList' : 'insertOrderedList');
+      richInput();
+    } else if (act === 'row') {
+      addTableRow();
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Markdown 输入规则：在所见即所得编辑器里直接敲 Markdown 也能即时变格式
+  //   # / ## / ### + 空格 → 标题；> + 空格 → 引用；
+  //   - / * + 空格 → 无序列表；1. + 空格 → 编号列表；
+  //   **粗体**、`行内代码` 敲完收尾符号自动转换
+  // ------------------------------------------------------------------
+  function _caretBlock() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
+    const node = sel.anchorNode;
+    if (!node) return null;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !$('#richEditor').contains(el)) return null;
+    return { sel, el };
+  }
+
+  function _textBeforeCaret(block, sel) {
+    try {
+      const r = sel.getRangeAt(0).cloneRange();
+      r.selectNodeContents(block);
+      r.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+      return r.toString();
+    } catch (e) { return null; }
+  }
+
+  function _placeCaretAtStart(el) {
+    const sel = window.getSelection();
+    const r = document.createRange();
+    r.setStart(el, 0);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  function tryMarkdownBlockRule() {
+    const cur = _caretBlock();
+    if (!cur) return false;
+    const { sel, el } = cur;
+    if (el.closest('td, th, li, blockquote, h1, h2, h3')) return false;
+    const block = el.closest('p, div');
+    if (!block || !$('#richEditor').contains(block)) return false;
+    const before = (_textBeforeCaret(block, sel) || '').replace(/\u00a0/g, ' ');
+    const m = before.match(/^(#{1,3}|>|[-*+]|1[.)])\s$/);
+    if (!m) return false;
+    const mark = m[1];
+    let repl;
+    if (/^#{1,3}$/.test(mark)) {
+      repl = document.createElement('h' + mark.length);
+      repl.innerHTML = '<br>';
+    } else if (mark === '>') {
+      repl = document.createElement('blockquote');
+      repl.innerHTML = '<br>';
+    } else if (mark === '-' || mark === '*' || mark === '+') {
+      repl = document.createElement('ul');
+      const li = document.createElement('li'); li.innerHTML = '<br>';
+      repl.appendChild(li);
+    } else {
+      repl = document.createElement('ol');
+      const li = document.createElement('li'); li.innerHTML = '<br>';
+      repl.appendChild(li);
+    }
+    block.replaceWith(repl);
+    _placeCaretAtStart((repl.tagName === 'UL' || repl.tagName === 'OL') ? repl.firstChild : repl);
+    return true;
+  }
+
+  function tryMarkdownInlineRule() {
+    const cur = _caretBlock();
+    if (!cur) return false;
+    const { sel } = cur;
+    const range = sel.getRangeAt(0);
+    const node = range.startContainer;
+    if (!node || node.nodeType !== 3) return false;
+    const parent = node.parentElement;
+    if (!parent || !$('#richEditor').contains(parent)) return false;
+    if (parent.closest('strong, code')) return false;
+    const text = node.nodeValue || '';
+    const off = range.startOffset;
+    const before = text.slice(0, off);
+    const b = before.match(/\*\*([^*\n]+)\*\*$/);
+    const c = before.match(/`([^`\n]+)`$/);
+    const m = b || c;
+    if (!m) return false;
+    const start = m.index, inner = m[1];
+    const frag = document.createDocumentFragment();
+    if (start > 0) frag.appendChild(document.createTextNode(text.slice(0, start)));
+    const tag = document.createElement(b ? 'strong' : 'code');
+    tag.textContent = inner;
+    frag.appendChild(tag);
+    if (off < text.length) frag.appendChild(document.createTextNode(text.slice(off)));
+    parent.replaceChild(frag, node);
+    const r = document.createRange();
+    r.setStartAfter(tag); r.collapse(true);
+    sel.removeAllRanges(); sel.addRange(r);
+    return true;
+  }
+
+  function onRichKeydown(e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    const cur = _caretBlock();
+    if (!cur) return;
+    const { sel, el } = cur;
+    const block = el.closest('h1, h2, h3, blockquote');
+    if (!block || !$('#richEditor').contains(block)) return;
+    // 光标在标题 / 引用末尾时，回车另起一个正文段落；在中间回车仍按浏览器默认拆分
+    try {
+      const r = sel.getRangeAt(0).cloneRange();
+      r.selectNodeContents(block);
+      r.setStart(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+      if (r.toString().trim() !== '') return;
+    } catch (err) { return; }
+    e.preventDefault();
+    const p = document.createElement('p');
+    p.innerHTML = '<br>';
+    block.parentNode.insertBefore(p, block.nextSibling);
+    _placeCaretAtStart(p);
+    richInput();
+  }
+
+  // ------------------------------------------------------------------
+  // 本文目录（纸张左侧的页边目录；空间够时出现，可收起成细条；点跳转、滚动高亮）
+  // ------------------------------------------------------------------
+  const OUTLINE_MIN_WIDTH = 940; // 桌面区宽度 ≥ 此值才显示目录；太窄时自动隐藏，把空间让给稿纸
+  let outlineSignature = '';
+
+  function updateDocOutline(force = false) {
+    const wrap = $('#paperWrap');
+    const outline = $('#docOutline');
+    if (!wrap || !outline) return;
+    const isCore = !!(state.doc && !state.doc.is_chapter);
+    const root = $('#richEditor');
+    // 目录收录 h2 / h3，以及正文里额外用 "# " 生成的一级标题（跳过文档最上面作为标题的那一个 h1）
+    const docTitleH1 = root.querySelector('h1');
+    const hs = isCore ? Array.from(root.querySelectorAll('h1, h2, h3')).filter(h => h !== docTitleH1) : [];
+    const sig = hs.map(h => h.tagName + ':' + h.textContent.trim()).join('|');
+    state.outlineHeadings = hs;
+
+    const show = isCore && hs.length >= 2 && wrap.clientWidth >= OUTLINE_MIN_WIDTH;
+    outline.hidden = !show;
+    if (!show) return;
+
+    const open = state.outlineOpen;
+    const renderSig = sig + '|' + (open ? 'open' : 'closed');
+    if (force || renderSig !== outlineSignature) {
+      outlineSignature = renderSig;
+      if (!open) {
+        outline.innerHTML = '<button type="button" class="outline-rail" data-outline-toggle="expand" title="展开本文目录"><span class="rail-text">本文目录</span><svg class="icon"><use href="#i-arrow"/></svg></button>';
+      } else {
+        outline.innerHTML = '<div class="doc-outline-head"><p class="doc-outline-title">本文目录</p>' +
+          '<button type="button" class="outline-collapse-btn" data-outline-toggle="collapse" title="收起目录，把空间让给稿纸"><svg class="icon"><use href="#i-back"/></svg></button></div>' +
+          hs.map((h, i) => {
+            const text = h.textContent.trim() || '（未命名）';
+            return `<button type="button" class="toc-item ${h.tagName === 'H3' ? 'lvl-3' : 'lvl-2'}" data-i="${i}" title="${esc(text)}">${esc(text)}</button>`;
+          }).join('');
+      }
+    }
+    outline.classList.toggle('collapsed', !open);
+    if (open) updateOutlineActive();
+  }
+
+  function updateOutlineActive() {
+    const hs = state.outlineHeadings || [];
+    const outline = $('#docOutline');
+    if (!hs.length || !outline || outline.hidden || outline.classList.contains('collapsed')) return;
+    const threshold = $('#paperWrap').getBoundingClientRect().top + 108;
+    let active = 0;
+    for (let i = 0; i < hs.length; i++) {
+      if (hs[i].getBoundingClientRect().top <= threshold) active = i;
+    }
+    $$('.toc-item', outline).forEach((el, i) => el.classList.toggle('active', i === active));
+  }
+
+  function setOutlineOpen(open) {
+    state.outlineOpen = !!open;
+    try { localStorage.setItem('mn-outline-open', state.outlineOpen ? '1' : '0'); } catch (e) {}
+    updateDocOutline(true);
+  }
+
+  function onOutlineClick(e) {
+    const toggle = e.target.closest('[data-outline-toggle]');
+    if (toggle) {
+      setOutlineOpen(toggle.dataset.outlineToggle === 'expand');
+      return;
+    }
+    const btn = e.target.closest('.toc-item');
+    if (!btn) return;
+    const i = Number(btn.dataset.i);
+    const h = (state.outlineHeadings || [])[i];
+    if (!h) return;
+    h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $$('.toc-item', $('#docOutline')).forEach((el, k) => el.classList.toggle('active', k === i));
+  }
+
+  // ------------------------------------------------------------------
+  // 新建 / 删除 / 章节操作
+  // ------------------------------------------------------------------
+  function showNewBookModal() {
+    openModal(`<h2>新建一本书</h2>
+      <p class="modal-lede">先起个名字就能开写。题材和想法都可以以后再改。</p>
+      <form id="newBookForm" novalidate>
+        <div class="form-field"><label for="nbTitle">书名</label>
+          <input id="nbTitle" name="title" maxlength="40" placeholder="例如：长安雾夜" autocomplete="off"></div>
+        <div class="form-field"><label for="nbGenre">题材 / 类型 <span class="opt">（可不填）</span></label>
+          <input id="nbGenre" name="genre" maxlength="30" placeholder="例如：悬疑、仙侠、都市言情" autocomplete="off"></div>
+        <div class="form-field"><label for="nbIdea">一句话想法 <span class="opt">（可不填）</span></label>
+          <textarea id="nbIdea" name="idea" rows="2" placeholder="主角是谁？想要什么？最大的阻碍是什么？"></textarea></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>取消</button>
+          <button type="submit" class="btn btn-primary" id="nbSubmit">创建，开始写</button>
+        </div>
+      </form>`, (root) => {
+      const form = root.querySelector('#newBookForm');
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const title = root.querySelector('#nbTitle').value.trim();
+        if (!title) { toast('先给这本书起个名字吧', { type: 'error' }); root.querySelector('#nbTitle').focus(); return; }
+        const btn = root.querySelector('#nbSubmit');
+        btn.disabled = true; btn.textContent = '正在建…';
+        try {
+          const data = await api('/api/books', {
+            method: 'POST',
+            body: {
+              title,
+              genre: root.querySelector('#nbGenre').value.trim(),
+              idea: root.querySelector('#nbIdea').value.trim(),
+            },
+          });
+          closeModal();
+          await refreshBootstrap();
+          toast(`《${data.book.title}》建好了，从总纲开始写吧`);
+          await openBook(data.book.name);
+        } catch (e) {
+          toast(e.message, { type: 'error' });
+          btn.disabled = false; btn.textContent = '创建，开始写';
+        }
+      });
+    });
+  }
+
+  function showDeleteModal(name) {
+    const b = state.books.find(x => x.name === name);
+    if (!b) return;
+    openModal(`<h2>把《${esc(b.title)}》从书架上拿下来？</h2>
+      <p class="modal-text">它会被移到「回收站」文件夹里，不会真的删掉。以后后悔了还能去那里找回来。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>再想想</button>
+        <button type="button" class="btn btn-primary" id="delConfirm">移到回收站</button>
+      </div>`, (root) => {
+      root.querySelector('#delConfirm').addEventListener('click', async () => {
+        try {
+          await api('/api/books/' + encodeURIComponent(name), { method: 'DELETE' });
+          closeModal();
+          try { if (localStorage.getItem('mn-last-book') === name) localStorage.removeItem('mn-last-book'); } catch (e) {}
+          await refreshBootstrap();
+          renderShelf();
+          toast(`《${b.title}》已经移到回收站了`);
+        } catch (e) { toast(e.message, { type: 'error' }); }
+      });
+    });
+  }
+
+  function showNewChapterModal() {
+    const nextNum = state.book.next_chapter || (Math.max(0, ...state.book.chapters.map(c => c.num || 0)) + 1);
+    openModal(`<h2>新建章节</h2>
+      <p class="modal-lede">第 ${nextNum} 章。起个标题，想不出来也可以先空着，之后再改。</p>
+      <form id="newChapterForm" novalidate>
+        <div class="form-field"><label for="ncTitle">章节标题 <span class="opt">（可不填）</span></label>
+          <input id="ncTitle" name="title" maxlength="40" placeholder="例如：雾起西市" autocomplete="off"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>取消</button>
+          <button type="submit" class="btn btn-primary" id="ncSubmit">开始写这一章</button>
+        </div>
+      </form>`, (root) => {
+      const form = root.querySelector('#newChapterForm');
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const btn = root.querySelector('#ncSubmit');
+        btn.disabled = true; btn.textContent = '正在建…';
+        try {
+          const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters`, {
+            method: 'POST', body: { title: root.querySelector('#ncTitle').value.trim() },
+          });
+          closeModal();
+          state.book = data.book;
+          renderWorkspaceShell();
+          await openDoc(data.doc.path, data.doc);
+          toast('新章节建好了，开始写吧');
+        } catch (e) {
+          toast(e.message, { type: 'error' });
+          btn.disabled = false; btn.textContent = '开始写这一章';
+        }
+      });
+    });
+  }
+
+  async function completeChapter() {
+    if (!state.doc || !state.doc.is_chapter) return;
+    if (state.dirty) { const ok = await saveNow(); if (!ok) return; }
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters/complete`, {
+        method: 'POST', body: { path: state.doc.path },
+      });
+      state.book = res.book;
+      state.doc = res.chapter;
+      state.dirty = false;
+      showDocContent(state.doc);
+      updateDocHeader(); updateWordStatus(); renderNav(); setSaveState('saved');
+      updateAssistantState();
+      toast('这一章已完成，《当前进度》也帮你更新好了');
+    } catch (e) {
+      toast(e.message, { type: 'error' });
+    }
+  }
+
+  function showRenameModal() {
+    if (!state.doc || !state.doc.is_chapter) return;
+    const chapter = state.book.chapters.find(c => c.path === state.doc.path);
+    const cur = chapter ? chapter.title : '';
+    openModal(`<h2>改个章节标题</h2>
+      <form id="renameForm" novalidate>
+        <div class="form-field"><label for="rnTitle">章节标题</label>
+          <input id="rnTitle" maxlength="40" value="${esc(cur)}" autocomplete="off"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>取消</button>
+          <button type="submit" class="btn btn-primary" id="rnSubmit">改好了</button>
+        </div>
+      </form>`, (root) => {
+      const form = root.querySelector('#renameForm');
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const title = root.querySelector('#rnTitle').value.trim();
+        if (!title) { toast('标题不能是空的', { type: 'error' }); return; }
+        const btn = root.querySelector('#rnSubmit'); btn.disabled = true;
+        try {
+          const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters/rename`, {
+            method: 'POST', body: { path: state.doc.path, title },
+          });
+          closeModal();
+          state.book = data.book;
+          state.doc = data.doc;
+          state.dirty = false;
+          try { localStorage.setItem('mn-doc:' + state.book.name, state.doc.path); } catch (e) {}
+          showDocContent(state.doc);
+          updateDocHeader(); renderNav();
+          toast('标题改好了');
+        } catch (e) {
+          toast(e.message, { type: 'error' });
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // 写作助手
+  // ------------------------------------------------------------------
+  /** 记住用户拖拽后的输入框高度（下次打开还是这个高度） */
+  function initAssistantHeights() {
+    ['extraNote', 'aiReply'].forEach((id) => {
+      try {
+        const h = parseInt(localStorage.getItem('mn-h:' + id) || '', 10);
+        if (h >= 60 && h <= 900) $('#' + id).style.height = h + 'px';
+      } catch (e) { /* 忽略 */ }
+    });
+  }
+  function saveAssistantHeights() {
+    ['extraNote', 'aiReply'].forEach((id) => {
+      const el = $('#' + id);
+      if (!el) return;
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h >= 60) { try { localStorage.setItem('mn-h:' + id, String(h)); } catch (e) { /* 忽略 */ } }
+    });
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* 继续尝试旧办法 */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '-9999px';
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  async function buildPack(kind) {
+    const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, {
+      method: 'POST',
+      body: { kind, path: state.doc ? state.doc.path : null, extra: $('#extraNote').value },
+    });
+    state.lastPack = data;
+    $('#packMeta').textContent = `包里装了：${data.sources.map(s => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
+    return data;
+  }
+
+  function userCanUse(kind) {
+    return kind === 'outline' || !!(state.doc && state.doc.is_chapter);
+  }
+
+  function availableEngines() {
+    const list = (state.ai && state.ai.engines) || [];
+    return list.filter(e => e && e.available);
+  }
+
+  /** 初始化「本机 AI」下拉框：只列检测到的引擎；上次选的若已不可用则回到默认 */
+  function initAiEngineSelect() {
+    const sel = $('#aiEngineSelect');
+    if (!sel) return;
+    const list = availableEngines();
+    sel.innerHTML = list.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('');
+    if (!list.length) { state.aiEngine = null; return; }
+    let saved = state.aiEngine;
+    try { const v = localStorage.getItem('mn-ai-engine'); if (v) saved = v; } catch (e) { /* 忽略 */ }
+    if (!list.some(e => e.id === saved)) {
+      saved = (state.ai.default && list.some(e => e.id === state.ai.default)) ? state.ai.default : list[0].id;
+    }
+    state.aiEngine = saved;
+    sel.value = saved;
+    updateLocalAiHint();
+  }
+
+  function updateLocalAiHint() {
+    const el = $('#localAiHint');
+    if (!el) return;
+    const cur = availableEngines().find(e => e.id === state.aiEngine);
+    if (cur) el.textContent = `用本机已登录的 ${cur.label} 直接写（约几十秒，会消耗额度），结果同样先放进上面的框里。`;
+  }
+
+  function updateAssistantState() {
+    const kind = state.assistant.kind;
+    const ok = userCanUse(kind);
+    const busy = state.assistant.busy;
+    $('#applyBtn').disabled = !ok || busy;
+    $('#runAiBtn').disabled = !ok || busy;
+    $('#aiEngineSelect').disabled = busy;
+    $('#copyPackBtn').disabled = !ok || busy;
+    $('#localAI').hidden = availableEngines().length === 0;
+  }
+
+  function setAsstKind(kind) {
+    if (!ASSISTANT_COPY[kind]) return;
+    state.assistant.kind = kind;
+    $$('#assistant .seg button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
+    $('#applyBtnText').textContent = ASSISTANT_COPY[kind].apply;
+    updateAssistantState();
+  }
+
+  function applyAssistantOpen() {
+    const asst = $('#assistant');
+    if (!asst) return;
+    asst.classList.toggle('closed', !state.assistant.open);
+    $('#assistantBtn').classList.toggle('on', state.assistant.open);
+    updateDocOutline(false);
+  }
+
+  /** 左侧目录栏 展开 / 收起（桌面端隐藏，移动端仍用抽屉） */
+  function applySidebarOpen() {
+    const sb = $('#sidebar');
+    if (!sb) return;
+    sb.classList.toggle('collapsed', !state.sidebarOpen);
+    const btn = $('#menuBtn');
+    if (btn) {
+      const desktop = window.innerWidth > 860;
+      btn.classList.toggle('on', desktop && state.sidebarOpen);
+      btn.title = state.sidebarOpen ? '收起左侧目录栏' : '展开左侧目录栏';
+    }
+    updateDocOutline(false);
+  }
+
+  function setSidebarOpen(open) {
+    state.sidebarOpen = !!open;
+    try { localStorage.setItem('mn-sidebar-open', state.sidebarOpen ? '1' : '0'); } catch (e) {}
+    applySidebarOpen();
+  }
+  function setAssistantOpen(open) {
+    state.assistant.open = !!open;
+    try { localStorage.setItem('mn-assistant-open', state.assistant.open ? '1' : '0'); } catch (e) { /* 忽略 */ }
+    applyAssistantOpen();
+  }
+  function openAssistant() { setAssistantOpen(true); }
+  function closeAssistant() { setAssistantOpen(false); }
+  function toggleAssistant() { setAssistantOpen(!state.assistant.open); }
+
+  function openPackModal(data, note) {
+    openModal(`<h2>写作包</h2>
+      <p class="modal-lede">${esc(note || '下面这些内容会一起发给 AI，让它知道你这本书的全部设定：')}</p>
+      <pre class="pack-pre">${esc(data.pack)}</pre>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>关闭</button>
+        <button type="button" class="btn btn-primary" id="packCopyBtn">复制全文</button>
+      </div>`, (root) => {
+      root.querySelector('#packCopyBtn').addEventListener('click', async () => {
+        const ok = await copyText(data.pack);
+        if (ok) { toast('已复制，去 AI 里粘贴吧'); closeModal(); }
+        else toast('没能自动复制，请手动全选复制', { type: 'error' });
+      });
+    });
+  }
+
+  async function onCopyPack() {
+    const btn = $('#copyPackBtn');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spin"></span>正在整理写作包…';
+    try {
+      const data = await buildPack(state.assistant.kind);
+      const ok = await copyText(data.pack);
+      if (ok) toast('写作包已复制！打开你常用的 AI，粘贴发送就行');
+      else openPackModal(data, '没能自动复制，请在这里手动选中复制：');
+    } catch (e) {
+      toast(e.message, { type: 'error' });
+    } finally {
+      btn.innerHTML = original;
+      updateAssistantState();
+    }
+  }
+
+  async function onPeekPack() {
+    try {
+      const data = await buildPack(state.assistant.kind);
+      openPackModal(data);
+    } catch (e) { toast(e.message, { type: 'error' }); }
+  }
+
+  async function performApply(reply) {
+    const kind = state.assistant.kind;
+    try {
+      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/apply`, {
+        method: 'POST',
+        body: { kind, path: state.doc ? state.doc.path : null, text: reply },
+      });
+      const res = data.result;
+      state.book = data.book;
+      state.lastApply = { path: res.path, prev_text: res.prev_text, version: res.version };
+
+      if (state.doc && res.path === state.doc.path) {
+        state.doc = res;
+        state.dirty = false;
+        showDocContent(state.doc);
+        updateDocHeader(); updateWordStatus(); setSaveState('saved');
+      }
+      renderNav();
+      $('#aiReply').value = '';
+      updateAssistantState();
+
+      const msg = kind === 'outline' ? '细纲已存进《当前进度》'
+        : kind === 'continue' ? '已经接到本章末尾啦'
+        : '润色稿已替换正文，原稿备份好了';
+      toast(msg, res.prev_text ? { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 } : {});
+    } catch (e) {
+      toast(e.message, { type: 'error' });
+    }
+  }
+
+  async function onApplyReply() {
+    const reply = $('#aiReply').value.trim();
+    if (!reply) { toast('先把 AI 的回复粘贴到上面的框里', { type: 'error' }); $('#aiReply').focus(); return; }
+    const kind = state.assistant.kind;
+    if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
+    if (kind === 'polish') {
+      const chapter = state.book.chapters.find(c => c.path === state.doc.path);
+      openModal(`<h2>用 AI 的回复替换这一章？</h2>
+        <p class="modal-text">会替换「第 ${pad2(chapter.num)} 章 ${esc(chapter.title)}」的整章正文。<br>原稿会自动留一份备份，替换后也可以点「撤销」。</p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>先不用</button>
+          <button type="button" class="btn btn-primary" id="polishConfirm">替换正文</button>
+        </div>`, (root) => {
+        root.querySelector('#polishConfirm').addEventListener('click', async () => { closeModal(); await performApply(reply); });
+      });
+      return;
+    }
+    await performApply(reply);
+  }
+
+  async function onRunLocalAI() {
+    const kind = state.assistant.kind;
+    if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
+    if (state.assistant.busy) return;
+    if (state.dirty) await saveNow();
+    state.assistant.busy = true;
+    const btn = $('#runAiBtn');
+    const txt = $('#runAiText');
+    const originalText = txt.textContent;
+    const spin = document.createElement('span');
+    spin.className = 'spin';
+    btn.insertBefore(spin, txt);
+    txt.textContent = '正在想、正在写，请稍等…';
+    updateAssistantState();
+    try {
+      const engine = state.aiEngine;
+      if (!engine) throw new Error('本机没有检测到可用的 AI 命令行');
+      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/ai`, {
+        method: 'POST',
+        body: { kind, path: state.doc ? state.doc.path : null, extra: $('#extraNote').value, engine },
+      });
+      $('#aiReply').value = data.text;
+      toast('写好了！看看下面的内容，满意就点「用上」', { duration: 5000 });
+      try { $('#aiReply').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
+    } catch (e) {
+      openModal(`<h2>本机 AI 这次没写成</h2>
+        <p class="modal-text">${esc(e.message)}</p>
+        <p class="modal-text">可以改用上面的「复制写作包」，去网页 AI 里写，效果一样。</p>
+        <div class="modal-actions"><button type="button" class="btn btn-primary" data-close>知道了</button></div>`);
+    } finally {
+      spin.remove();
+      txt.textContent = originalText;
+      state.assistant.busy = false;
+      updateAssistantState();
+    }
+  }
+
+  async function undoLastApply() {
+    const la = state.lastApply;
+    if (!la || !la.prev_text) return;
+    try {
+      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/file`, {
+        method: 'PUT',
+        body: { path: la.path, text: la.prev_text, base_version: la.version },
+      });
+      state.lastApply = null;
+      if (state.doc && state.doc.path === data.doc.path) {
+        state.doc = data.doc; state.dirty = false;
+        showDocContent(state.doc);
+        updateDocHeader(); updateWordStatus(); setSaveState('saved');
+      }
+      const fresh = await api('/api/books/' + encodeURIComponent(state.book.name));
+      state.book = fresh.book;
+      renderNav(); updateAssistantState();
+      toast('已经恢复到上一步了');
+    } catch (e) {
+      toast(e.message, { type: 'error' });
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 使用说明 / 退出
+  // ------------------------------------------------------------------
+  function showHelp() {
+    openModal(`<h2>三步就能开始写</h2>
+      <ol class="help-steps">
+        <li><b>选一本书</b>：回到书架点「新建一本书」，或者点开书架上已有的作品。</li>
+        <li><b>在中间写字</b>：左边选要写的章节或档案，中间直接写。停笔两秒会自动保存，按 ⌘S（Windows 是 Ctrl+S）也能马上保存。左边的目录栏、右边的写作助手都能用右上角的小图标收起或展开；档案页空间够时左边会出现「本文目录」，点一下跳到对应小节。</li>
+        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写本章 / 润色本章」→ 点「复制写作包」→ 打开你常用的 AI（豆包、Kimi、元宝、ChatGPT 都行）粘贴发送 → 把它的回复粘回右边 → 点「用上」。</li>
+      </ol>
+      <div class="help-note"><b>稿子在哪里？</b> 全部存在这台电脑的「我的书架」文件夹里，一篇篇都是普通文本，换电脑直接拷走就能接着写。</div>
+      <div class="modal-actions help-actions">
+        <div class="left-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="openLibraryBtn"><svg class="icon"><use href="#i-folder"/></svg>我的书架文件夹</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="shutdownBtn">退出写作台</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" data-close>知道了</button>
+      </div>`, (root) => {
+      root.querySelector('#openLibraryBtn').addEventListener('click', () => {
+        api('/api/reveal', { method: 'POST', body: {} }).catch(e => toast(e.message, { type: 'error' }));
+      });
+      root.querySelector('#shutdownBtn').addEventListener('click', () => {
+        openModal(`<h2>要退出写作台了吗？</h2>
+          <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「我的写作台」就能接着写。</p>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close>再写会儿</button>
+            <button type="button" class="btn btn-primary" id="shutdownConfirm">退出写作台</button>
+          </div>`, (r2) => {
+          r2.querySelector('#shutdownConfirm').addEventListener('click', shutdownApp);
+        });
+      });
+    });
+  }
+
+  async function shutdownApp() {
+    if (state.doc && state.dirty) await saveNow();
+    try { await api('/api/shutdown', { method: 'POST' }); } catch (e) { /* 服务关闭会断开连接，属正常 */ }
+    closeModal();
+    document.body.dataset.view = 'shelf';
+    document.body.innerHTML = `<main class="shelf-view"><div class="shelf-inner" style="text-align:center;padding-top:20vh">
+      <span class="brand-seal" style="margin:0 auto 20px;width:48px;height:48px;font-size:29px">墨</span>
+      <h1 style="font-family:var(--font-serif);font-size:30px;margin-bottom:12px">写作台已经关好了</h1>
+      <p class="lede" style="margin:0 auto">稿子都好好地存在本地。下次双击「我的写作台」就能接着写。</p>
+    </div></main>`;
+  }
+
+  // ------------------------------------------------------------------
+  // 手机端目录
+  // ------------------------------------------------------------------
+  function closeMobileSidebar() {
+    const sb = $('#sidebar'), bd = $('#sidebarBackdrop');
+    if (sb) sb.classList.remove('open');
+    if (bd) bd.hidden = true;
+  }
+  function toggleMobileSidebar() {
+    const sb = $('#sidebar'), bd = $('#sidebarBackdrop');
+    const open = !sb.classList.contains('open');
+    sb.classList.toggle('open', open);
+    bd.hidden = !open;
+  }
+
+  // ------------------------------------------------------------------
+  // 事件绑定
+  // ------------------------------------------------------------------
+  function bindEvents() {
+    $('#brandBtn').addEventListener('click', () => { if (state.view === 'workspace') goShelf(); });
+    $('#themeBtn').addEventListener('click', cycleTheme);
+    $('#helpBtn').addEventListener('click', showHelp);
+    $('#assistantBtn').addEventListener('click', toggleAssistant);
+    $('#asstClose').addEventListener('click', closeAssistant);
+    $('#menuBtn').addEventListener('click', () => {
+      if (window.innerWidth <= 860) { toggleMobileSidebar(); return; }
+      setSidebarOpen(!state.sidebarOpen);
+    });
+    $('#sideCollapseBtn').addEventListener('click', () => setSidebarOpen(false));
+    $('#sidebarBackdrop').addEventListener('click', closeMobileSidebar);
+    $('#docOutline').addEventListener('click', onOutlineClick);
+    let tocRaf = null;
+    $('#paperWrap').addEventListener('scroll', () => {
+      if (tocRaf) return;
+      tocRaf = requestAnimationFrame(() => { tocRaf = null; updateOutlineActive(); });
+    }, { passive: true });
+    if (window.ResizeObserver) {
+      try { new ResizeObserver(() => updateDocOutline(false)).observe($('#paperWrap')); } catch (e) { /* 忽略 */ }
+    }
+
+    $('#newBookBtn').addEventListener('click', showNewBookModal);
+
+    $('#shelfGrid').addEventListener('click', (e) => {
+      const del = e.target.closest('[data-del]');
+      if (del) { e.stopPropagation(); showDeleteModal(del.dataset.del); return; }
+      if (e.target.closest('#newBookCard')) { showNewBookModal(); return; }
+      const card = e.target.closest('[data-book]');
+      if (card) openBook(card.dataset.book);
+    });
+
+    $('#sideNav').addEventListener('click', (e) => {
+      if (e.target.closest('#newChapterBtn')) { showNewChapterModal(); return; }
+      const item = e.target.closest('[data-path]');
+      if (item) openDoc(item.dataset.path);
+    });
+    $('#sideForeshadow').addEventListener('click', () => {
+      if (state.book && (state.book.pending_foreshadows_list || []).length) openDoc('02-伏笔与时间线.md');
+    });
+
+    $('#docActions').addEventListener('click', (e) => {
+      if (e.target.closest('#completeBtn')) completeChapter();
+      else if (e.target.closest('#renameBtn')) showRenameModal();
+    });
+
+    const ed = $('#editor');
+    ed.addEventListener('input', () => {
+      state.dirty = true;
+      setSaveState('dirty');
+      updateWordStatus();
+      autoGrow();
+      scheduleSave();
+    });
+
+    const rich = $('#richEditor');
+    rich.addEventListener('input', (e) => {
+      if (e.data === ' ') tryMarkdownBlockRule();
+      else if (e.data === '*' || e.data === '`') tryMarkdownInlineRule();
+      richInput();
+    });
+    rich.addEventListener('keydown', onRichKeydown);
+    rich.addEventListener('paste', (e) => {
+      // 只接收纯文字，避免把外面的花哨格式带进来
+      const text = (e.clipboardData || window.clipboardData) ? (e.clipboardData || window.clipboardData).getData('text/plain') : null;
+      if (text == null) return;
+      e.preventDefault();
+      document.execCommand('insertText', false, text);
+      richInput();
+    });
+    const tb = $('#richToolbar');
+    tb.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+    tb.addEventListener('click', onRichToolbar);
+
+    $('#saveState').addEventListener('click', () => {
+      if ($('#saveState').classList.contains('error')) saveNow(true);
+    });
+
+    $$('#assistant .seg button').forEach(b => b.addEventListener('click', () => setAsstKind(b.dataset.kind)));
+    document.addEventListener('mouseup', saveAssistantHeights);
+    $('#copyPackBtn').addEventListener('click', onCopyPack);
+    $('#peekPackBtn').addEventListener('click', onPeekPack);
+    $('#applyBtn').addEventListener('click', onApplyReply);
+    $('#runAiBtn').addEventListener('click', onRunLocalAI);
+    $('#aiEngineSelect').addEventListener('change', (e) => {
+      state.aiEngine = e.target.value;
+      try { localStorage.setItem('mn-ai-engine', state.aiEngine); } catch (err) { /* 忽略 */ }
+      updateLocalAiHint();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        if (state.doc) saveNow(true);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      clearTimeout(window.__mnResize);
+      window.__mnResize = setTimeout(() => { autoGrow(); applySidebarOpen(); }, 150);
+    });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && state.doc && state.dirty) saveNow(); });
+    window.addEventListener('beforeunload', (e) => {
+      if (state.doc && state.dirty) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // 启动
+  // ------------------------------------------------------------------
+  async function init() {
+    applyTheme(state.theme);
+    bindEvents();
+    initAssistantHeights();
+    setAsstKind('outline');
+    try {
+      const data = await api('/api/bootstrap');
+      state.books = data.books;
+      state.ai = data.ai;
+      initAiEngineSelect();
+      renderShelf();
+      applyAssistantOpen();
+      applySidebarOpen();
+      let last = null;
+      try { last = localStorage.getItem('mn-last-book'); } catch (e) {}
+      if (last && state.books.some(b => b.name === last)) await openBook(last);
+    } catch (e) {
+      $('#shelfGrid').innerHTML = `<div class="shelf-empty">没能连上本地服务：${esc(e.message)}<br>请确认你是双击「我的写作台」打开的，并且它还在运行。</div>`;
+    }
+  }
+
+  // 供自动化测试使用的钩子（不影响正常使用）
+  window.__mn = { renderMarkdown, editableToMarkdown };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

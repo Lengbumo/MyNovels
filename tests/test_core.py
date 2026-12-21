@@ -1,0 +1,288 @@
+# -*- coding: utf-8 -*-
+"""MyNovels 业务核心回归测试：python3 -m unittest discover -s tests -v"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import core  # noqa: E402
+
+
+class CoreTestBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self._orig = (core.LIB_DIR, core.TRASH_DIR, core.BACKUP_DIR)
+        core.LIB_DIR = self.base / "我的书架"
+        core.TRASH_DIR = self.base / "回收站"
+        core.BACKUP_DIR = self.base / ".历史备份"
+        core.ensure_dirs()
+
+    def tearDown(self):
+        core.LIB_DIR, core.TRASH_DIR, core.BACKUP_DIR = self._orig
+        self._tmp.cleanup()
+
+    def make_book(self, title="测试之书"):
+        return core.create_book(title=title, genre="悬疑", idea="一个测试用的故事", target_words=2000)
+
+
+class BookTests(CoreTestBase):
+    def test_create_book_scaffolds_core_files(self):
+        book = self.make_book()
+        self.assertEqual(book["title"], "测试之书")
+        self.assertEqual(book["genre"], "悬疑")
+        self.assertEqual(book["target_words"], 2000)
+        bdir = core.LIB_DIR / "测试之书"
+        for fname in ("00-总纲与世界观.md", "01-人物状态卡.md", "02-伏笔与时间线.md", "03-当前进度.md", "05-写作规则.md"):
+            self.assertTrue((bdir / fname).is_file(), fname)
+        self.assertTrue((bdir / "04-正文").is_dir())
+        content = (bdir / "00-总纲与世界观.md").read_text(encoding="utf-8")
+        self.assertIn("测试之书", content)
+        self.assertIn("一个测试用的故事", content)
+        self.assertNotIn("{{", content)
+
+    def test_duplicate_title_rejected(self):
+        self.make_book()
+        with self.assertRaises(core.UserError):
+            self.make_book()
+        with self.assertRaises(core.UserError):
+            core.create_book(title="坏/名字")
+
+    def test_windows_unfriendly_names_are_handled(self):
+        with self.assertRaises(core.UserError):
+            core.create_book(title="CON")
+        # 结尾的小圆点/空格在 Windows 上会被自动去掉，这里统一处理
+        book = core.create_book(title="雨夜来信. ")
+        self.assertEqual(book["name"], "雨夜来信")
+        with self.assertRaises(core.UserError):
+            core.create_book(title="雨夜来信")
+
+    def test_list_books_and_detail(self):
+        self.make_book()
+        books = core.list_books()
+        self.assertEqual(len(books), 1)
+        self.assertEqual(books[0]["name"], "测试之书")
+        self.assertEqual(books[0]["chapter_count"], 0)
+        detail = core.get_book("测试之书")
+        self.assertEqual([c["label"] for c in detail["core"]][0], "总纲与世界观")
+        self.assertTrue(any(c["label"] == "写作规则" for c in detail["core"]))
+
+    def test_delete_moves_to_trash(self):
+        self.make_book()
+        core.delete_book("测试之书")
+        self.assertFalse((core.LIB_DIR / "测试之书").exists())
+        trashed = list(core.TRASH_DIR.iterdir())
+        self.assertEqual(len(trashed), 1)
+        self.assertTrue(trashed[0].is_dir())
+
+
+class DocTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        self.path = self.ch["path"]
+
+    def test_chapter_payload_hides_frontmatter_and_heading(self):
+        self.assertTrue(self.ch["is_chapter"])
+        self.assertEqual(self.ch["heading"], "# 第 1 章 雾起西市")
+        self.assertEqual(self.ch["body"].strip(), "")
+        self.assertTrue(self.ch["prefix"].startswith("---\n"))
+
+    def test_write_and_read_roundtrip(self):
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n" + "暮鼓响过三声，雾从坊墙根涨上来。\n"
+        saved = core.write_doc("测试之书", self.path, raw, base_version=self.ch["version"])
+        self.assertGreater(saved["words"], 10)
+        read = core.read_doc("测试之书", self.path)
+        self.assertIn("暮鼓响过三声", read["body"])
+        self.assertNotIn("---", read["body"])
+        self.assertEqual(read["version"], saved["version"])
+
+    def test_conflict_detected_with_stale_version(self):
+        raw1 = self.ch["prefix"] + self.ch["heading"] + "\n\n版本一\n"
+        s1 = core.write_doc("测试之书", self.path, raw1, base_version=self.ch["version"])
+        raw2 = self.ch["prefix"] + self.ch["heading"] + "\n\n版本二\n"
+        with self.assertRaises(core.Conflict):
+            core.write_doc("测试之书", self.path, raw2, base_version=self.ch["version"])
+        s2 = core.write_doc("测试之书", self.path, raw2, base_version=s1["version"])
+        self.assertIn("版本二", core.read_doc("测试之书", self.path)["body"])
+        self.assertEqual(s2["version"], core.read_doc("测试之书", self.path)["version"])
+
+    def test_path_traversal_rejected(self):
+        for bad in ("../evil.md", "/etc/passwd.md", "04-正文/../../x.md", ".hidden.md", "04-正文/a.txt"):
+            with self.assertRaises(core.UserError):
+                core.read_doc("测试之书", bad)
+        with self.assertRaises(core.UserError):
+            core.write_doc("测试之书", "../evil.md", "x")
+
+    def test_backup_kept_after_overwrite(self):
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n第一稿\n"
+        core.write_doc("测试之书", self.path, raw, base_version=self.ch["version"])
+        raw2 = self.ch["prefix"] + self.ch["heading"] + "\n\n第二稿\n"
+        core.write_doc("测试之书", self.path, raw2)
+        backups = list((core.BACKUP_DIR / "测试之书").iterdir())
+        self.assertTrue(backups)
+        files = list(backups[0].glob("*.md"))
+        self.assertTrue(any("第一稿" in f.read_text(encoding="utf-8") for f in files))
+
+    def test_complete_chapter_updates_status_and_progress(self):
+        body = "暮鼓响过三声，雾从坊墙根涨上来。" * 5
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n" + body + "\n"
+        core.write_doc("测试之书", self.path, raw, base_version=self.ch["version"])
+        res = core.complete_chapter("测试之书", self.path)
+        self.assertEqual(res["chapter"]["prefix"].count("status: 定稿"), 1)
+        book = res["book"]
+        self.assertEqual(book["chapters"][0]["status"], "定稿")
+        self.assertEqual(book["latest_chapter"], 1)
+        self.assertEqual(book["next_chapter"], 2)
+        prog = (core.LIB_DIR / "测试之书" / "03-当前进度.md").read_text(encoding="utf-8")
+        self.assertIn("latest_chapter: 1", prog)
+        self.assertIn("next_chapter: 2", prog)
+        self.assertIn("第 1 章 测试之书" if False else "第 1 章 雾起西市", prog)
+        self.assertIn("结尾摘录", prog)
+        self.assertNotIn("🏆", prog)
+
+    def test_complete_empty_chapter_rejected(self):
+        with self.assertRaises(core.UserError):
+            core.complete_chapter("测试之书", self.path)
+
+    def test_create_chapter_numbers_increment_and_rename(self):
+        ch2 = core.create_chapter("测试之书", "第二夜")
+        self.assertEqual(ch2["heading"], "# 第 2 章 第二夜")
+        self.assertTrue(ch2["path"].endswith("第02章-第二夜.md"))
+        renamed = core.rename_chapter("测试之书", ch2["path"], "雨夜来客")
+        self.assertEqual(renamed["heading"], "# 第 2 章 雨夜来客")
+        self.assertIn("第02章-雨夜来客.md", renamed["path"])
+        self.assertFalse((core.LIB_DIR / "测试之书" / "04-正文" / "第02章-第二夜.md").exists())
+        # 编号不同不会撞名，这里验证空标题被拒绝
+        with self.assertRaises(core.UserError):
+            core.rename_chapter("测试之书", renamed["path"], "   ")
+
+
+class ForeshadowTests(CoreTestBase):
+    def test_parse_table_like_changan_wuye(self):
+        text = """# 伏笔与时间线
+
+## 伏笔账本
+
+| 编号 | 伏笔内容 | 埋设章节 | 计划回收窗口 | 状态 | 回收说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| F01 | 听气螺能听见低语 | 第 1 章 | 第 2 卷 | 待回收 | 与地枢有关 |
+| F02 | 雾中灯 | 第 1~2 章 | 第一卷末 | 已回收 | 已揭晓 |
+| F03 | 19 齿齿轮 | 第 1 章 | 第 5~8 章 | 待回收 | 第十九层 |
+
+## 故事时间线
+
+| 故事时间 | 对应章节 | 地点 | 关键事件 | 影响的人物 |
+| :--- | :--- | :--- | :--- | :--- | |
+"""
+        rows = core.parse_foreshadows(text)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["id"], "F01")
+        pending = core.pending_foreshadows(rows)
+        self.assertEqual([r["id"] for r in pending], ["F01", "F03"])
+
+
+class WritingPackTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n" + "雨下了一整夜，钟楼的指针停在子时。" * 12 + "\n"
+        self.saved = core.write_doc("测试之书", self.ch["path"], raw, base_version=self.ch["version"])
+
+    def test_outline_pack_contains_all_sources_and_instruction(self):
+        pack = core.build_writing_pack("测试之书", "outline")
+        text = pack["pack"]
+        for needle in ("总纲与世界观", "人物状态卡", "待回收伏笔", "当前进度", "写作规则", "雾起西市", "第 2 章"):
+            self.assertIn(needle, text)
+        labels = [s["label"] for s in pack["sources"]]
+        self.assertIn("总纲与世界观", labels)
+        self.assertIn("写作规则", labels)
+        self.assertNotIn("```", text)
+
+    def test_continue_pack_contains_current_body_and_instructions(self):
+        pack = core.build_writing_pack("测试之书", "continue", path=self.ch["path"], extra="让男主发现门锁是新的")
+        self.assertIn("雨下了一整夜", pack["pack"])
+        self.assertIn("让男主发现门锁是新的", pack["pack"])
+        self.assertIn("继续写", pack["pack"])
+
+    def test_continue_first_chapter_without_body_asks_for_opening(self):
+        # 新建另一个空章节场景：把已有章节内容清空，验证第一章开篇提示
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n"
+        core.write_doc("测试之书", self.ch["path"], raw, base_version=self.saved["version"])
+        pack = core.build_writing_pack("测试之书", "continue", path=self.ch["path"])
+        self.assertIn("是故事的开篇", pack["pack"])
+        self.assertIn("写出本章正文的开头", pack["pack"])
+
+    def test_continue_requires_chapter(self):
+        with self.assertRaises(core.UserError):
+            core.build_writing_pack("测试之书", "continue", path="00-总纲与世界观.md")
+
+    def test_polish_pack_contains_style_section(self):
+        pack = core.build_writing_pack("测试之书", "polish", path=self.ch["path"])
+        self.assertIn("文风与避雷", pack["pack"])
+        self.assertIn("雨下了一整夜", pack["pack"])
+
+
+class ApplyTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n" + "第一段已经写好的正文。" * 4 + "\n"
+        self.cur = core.write_doc("测试之书", self.ch["path"], raw, base_version=self.ch["version"])
+
+    def test_continue_appends_and_prev_text_kept(self):
+        res = core.apply_generation("测试之书", "continue", self.ch["path"], "这是 AI 续写的下一段。")
+        self.assertIn("第一段已经写好的正文", res["body"])
+        self.assertIn("这是 AI 续写的下一段。", res["body"])
+        self.assertIn("第一段已经写好的正文", res["prev_text"])
+
+    def test_polish_replaces_body_and_strips_heading_and_fence(self):
+        reply = "```markdown\n# 第 1 章 雾起西市\n\n润色后的正文。\n```"
+        res = core.apply_generation("测试之书", "polish", self.ch["path"], reply)
+        self.assertEqual(res["body"].strip(), "润色后的正文。")
+        self.assertEqual(res["heading"], "# 第 1 章 雾起西市")
+        self.assertNotIn("第一段已经写好的正文", res["body"])
+        self.assertIn("第一段已经写好的正文", res["prev_text"])
+
+    def test_outline_saved_to_progress_and_upserted(self):
+        res1 = core.apply_generation("测试之书", "outline", None, "细纲第一版")
+        self.assertEqual(res1["path"], "03-当前进度.md")
+        self.assertIn("AI 细纲草稿", res1["body"])
+        self.assertIn("细纲第一版", res1["body"])
+        res2 = core.apply_generation("测试之书", "outline", None, "细纲第二版")
+        self.assertIn("细纲第二版", res2["body"])
+        self.assertNotIn("细纲第一版", res2["body"])
+        self.assertEqual(res2["body"].count("AI 细纲草稿"), 1)
+
+    def test_outline_with_inner_headings_is_replaced_cleanly(self):
+        draft1 = "## 第 1 章 细纲\n\n### 节拍一\n- 内容是旧版草稿"
+        res1 = core.apply_generation("测试之书", "outline", None, draft1)
+        self.assertIn("## 第 1 章 细纲", res1["body"])
+        draft2 = "## 第 2 章 细纲\n\n### 节拍一\n- 内容是新版草稿"
+        res2 = core.apply_generation("测试之书", "outline", None, draft2)
+        body = res2["body"]
+        self.assertIn("## 第 2 章 细纲", body)
+        self.assertIn("内容是新版草稿", body)
+        self.assertNotIn("第 1 章 细纲", body)
+        self.assertNotIn("旧版草稿", body)
+        self.assertEqual(body.count("AI 细纲草稿"), 1)
+
+    def test_apply_continue_rejects_core_doc(self):
+        with self.assertRaises(core.UserError):
+            core.apply_generation("测试之书", "continue", "00-总纲与世界观.md", "不该写进去")
+
+    def test_outline_roundtrip_does_not_touch_chapter(self):
+        before = core.read_doc("测试之书", self.ch["path"])["text"]
+        core.apply_generation("测试之书", "outline", self.ch["path"], "新细纲")
+        after = core.read_doc("测试之书", self.ch["path"])["text"]
+        self.assertEqual(before, after)
+
+
+if __name__ == "__main__":
+    unittest.main()

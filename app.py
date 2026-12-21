@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MyNovels 本地写作台：零依赖 HTTP 服务。
+
+用法：
+    python3 app.py --open          # 启动并自动打开浏览器
+    python3 app.py --port 8765
+仅监听 127.0.0.1，只有这台电脑自己可以访问。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+sys.path.insert(0, str(BASE_DIR))
+import core  # noqa: E402
+import engines  # noqa: E402
+
+APP_ID = "mynovels"
+APP_VERSION = "0.1.0"
+MAX_BODY = 4 * 1024 * 1024
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+}
+
+
+# --------------------------------------------------------------------------
+# 本机 AI（可选）：Codex / Claude Code / Gemini CLI / OpenCode，适配细节见 engines.py
+# --------------------------------------------------------------------------
+
+def ai_status():
+    return engines.status()
+
+
+# --------------------------------------------------------------------------
+# HTTP 服务
+# --------------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MyNovels/" + APP_VERSION
+    protocol_version = "HTTP/1.1"
+
+    # ---------- 基础 ----------
+    def log_message(self, fmt, *args):
+        if getattr(self.server, "verbose", False):
+            sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+
+    def _host_ok(self):
+        host = (self.headers.get("Host") or "").split(":")[0].lower()
+        return host in ("127.0.0.1", "localhost", "::1", "[::1]")
+
+    def _origin_ok(self):
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        return bool(re.match(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", origin))
+
+    def _send(self, code, body=b"", content_type="text/plain; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD" and body:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(code, body, "application/json; charset=utf-8")
+
+    def _error(self, code, message):
+        self._json({"error": message}, code)
+
+    def _read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        if length > MAX_BODY:
+            raise core.UserError("提交的内容太大了")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise core.UserError("请求格式不正确")
+        if not isinstance(data, dict):
+            raise core.UserError("请求格式不正确")
+        return data
+
+    # ---------- 路由 ----------
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method):
+        if not self._host_ok():
+            return self._error(403, "只允许本机访问")
+        if method in ("POST", "PUT", "DELETE") and not self._origin_ok():
+            return self._error(403, "请求来源不受支持")
+        try:
+            url = urlsplit(self.path)
+            path = unquote(url.path)
+            if method == "GET" and (path == "/" or path == "/index.html"):
+                return self._serve_static("index.html")
+            if method == "GET" and path.startswith("/static/"):
+                return self._serve_static(path[len("/static/"):])
+            if path == "/favicon.ico":
+                return self._send(204, b"")
+            if path.startswith("/api/"):
+                return self._api(method, path, parse_qs(url.query))
+            return self._error(404, "没有这个页面")
+        except core.Conflict as exc:
+            return self._error(409, str(exc))
+        except core.NotFound as exc:
+            return self._error(404, str(exc))
+        except core.UserError as exc:
+            return self._error(400, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write("内部错误：%r\n" % (exc,))
+            return self._error(500, "服务出了点小问题，请再试一次。")
+
+    def _serve_static(self, rel):
+        rel = rel.replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/") or rel.startswith("."):
+            return self._error(404, "没有这个文件")
+        path = (STATIC_DIR / rel).resolve()
+        if STATIC_DIR.resolve() not in path.parents or not path.is_file():
+            return self._error(404, "没有这个文件")
+        ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
+        body = path.read_bytes()
+        self._send(200, body, ctype)
+
+    def _api(self, method, path, query):
+        parts = [p for p in path.split("/") if p]
+        # parts[0] == "api"
+        if len(parts) == 2 and parts[1] == "health" and method == "GET":
+            return self._json({"ok": True, "app": APP_ID, "version": APP_VERSION})
+        if len(parts) == 2 and parts[1] == "bootstrap" and method == "GET":
+            return self._json({"books": core.list_books(), "ai": ai_status(), "version": APP_VERSION})
+        if len(parts) == 2 and parts[1] == "books" and method == "POST":
+            data = self._read_json()
+            book = core.create_book(
+                title=data.get("title", ""), genre=data.get("genre", ""),
+                idea=data.get("idea", ""), target_words=data.get("target_words", 3000),
+            )
+            return self._json({"book": book})
+        if len(parts) == 2 and parts[1] == "reveal" and method == "POST":
+            data = self._read_json()
+            target = data.get("book")
+            p = core.get_book_path(target) if target else core.LIB_DIR
+            core.ensure_dirs()
+            reveal_path(p)
+            return self._json({"ok": True})
+        if len(parts) == 2 and parts[1] == "shutdown" and method == "POST":
+            self._json({"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+
+        if len(parts) >= 3 and parts[1] == "books":
+            name = parts[2]
+            rest = parts[3:]
+            if not rest and method == "GET":
+                return self._json({"book": core.get_book(name)})
+            if not rest and method == "DELETE":
+                return self._json(core.delete_book(name))
+            if rest == ["chapters"] and method == "POST":
+                data = self._read_json()
+                doc = core.create_chapter(name, data.get("title", ""))
+                return self._json({"doc": doc, "book": core.get_book(name)})
+            if rest == ["chapters", "complete"] and method == "POST":
+                data = self._read_json()
+                return self._json(core.complete_chapter(name, data.get("path", "")))
+            if rest == ["chapters", "rename"] and method == "POST":
+                data = self._read_json()
+                doc = core.rename_chapter(name, data.get("path", ""), data.get("title", ""))
+                return self._json({"doc": doc, "book": core.get_book(name)})
+            if rest == ["file"] and method == "GET":
+                rel = (query.get("path") or [""])[0]
+                return self._json({"doc": core.read_doc(name, rel)})
+            if rest == ["file"] and method == "PUT":
+                data = self._read_json()
+                doc = core.write_doc(name, data.get("path", ""), data.get("text", ""), data.get("base_version"))
+                return self._json({"doc": doc})
+            if rest == ["pack"] and method == "POST":
+                data = self._read_json()
+                return self._json(core.build_writing_pack(name, data.get("kind", "outline"), data.get("path"), data.get("extra", "")))
+            if rest == ["apply"] and method == "POST":
+                data = self._read_json()
+                result = core.apply_generation(name, data.get("kind", "outline"), data.get("path"), data.get("text", ""))
+                return self._json({"result": result, "book": core.get_book(name)})
+            if rest == ["ai"] and method == "POST":
+                data = self._read_json()
+                kind = data.get("kind", "outline")
+                info = engines.status()
+                available = [e["id"] for e in info["engines"] if e["available"]]
+                if not available:
+                    raise core.UserError("本机没有检测到可用的 AI 命令行（Codex / Claude Code / Gemini CLI / OpenCode）。请改用「复制写作包」。")
+                engine = (data.get("engine") or "").strip() or info.get("default") or available[0]
+                if engine not in engines.ENGINE_LABELS:
+                    raise core.UserError("不认识的本机 AI 引擎：" + engine)
+                if engine not in available:
+                    raise core.UserError("本机没有检测到 " + engines.label_of(engine) + " 命令行，请换一个引擎或改用「复制写作包」。")
+                pack = core.build_writing_pack(name, kind, data.get("path"), data.get("extra", ""))
+                try:
+                    text = engines.run_engine(engine, pack["pack"], core.get_book_path(name, ""))
+                except engines.EngineError as exc:
+                    raise core.UserError(str(exc))
+                return self._json({"text": text, "kind": kind, "engine": engine, "engine_label": engines.label_of(engine)})
+        return self._error(404, "没有这个接口")
+
+
+# --------------------------------------------------------------------------
+# 启动
+# --------------------------------------------------------------------------
+
+# 只访问 127.0.0.1：显式禁用系统代理，避免 Windows 上的代理把本机请求带走
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def probe(port):
+    try:
+        with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/api/health", timeout=0.8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data if data.get("app") == APP_ID else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def open_browser(url):
+    """打开默认浏览器：macOS / Windows / Linux 各自的方式。"""
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", url])
+        elif os.name == "nt":
+            os.startfile(url)  # type: ignore[attr-defined]
+        else:
+            import webbrowser
+            webbrowser.open(url)
+    except Exception:  # noqa: BLE001
+        print("请手动在浏览器里打开：" + url)
+
+
+def reveal_path(path):
+    """在系统文件管理器里打开某个文件夹（三平台）。"""
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        elif os.name == "nt":
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except Exception as exc:  # noqa: BLE001
+        raise core.UserError("没能打开文件夹窗口：" + str(exc))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="MyNovels 本地写作台")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
+    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--no-reuse", action="store_true", help="忽略已运行的实例，另起一个")
+    args = parser.parse_args()
+
+    # Windows 控制台默认是 GBK：尽量切到 UTF-8，避免中文提示乱码或抛错
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            pass
+
+    core.ensure_dirs()
+
+    # 已经有写作台在运行：直接打开它
+    if not args.no_reuse:
+        for p in range(args.port, args.port + 20):
+            info = probe(p)
+            if info:
+                url = f"http://127.0.0.1:{p}/"
+                print(f"写作台已经在运行了：{url}")
+                if args.open:
+                    open_browser(url)
+                return 0
+
+    server = None
+    for p in range(args.port, args.port + 30):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", p), Handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        print("找不到可用的端口，请关掉一些程序后再试。")
+        return 1
+    server.daemon_threads = True
+    server.verbose = args.verbose
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print("")
+    print("  ┌────────────────────────────────────────────┐")
+    print("  │            我的写作台 已启动               │")
+    print("  └────────────────────────────────────────────┘")
+    print(f"  地址：{url}")
+    print("  写作时请不要关闭这个窗口；要退出请按 Control + C。")
+    print("")
+    if args.open:
+        open_browser(url)
+    try:
+        server.serve_forever(poll_interval=0.3)
+    except KeyboardInterrupt:
+        print("\n写作台已关闭，稿子都好好地存在本地。")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
