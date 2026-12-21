@@ -49,16 +49,34 @@
 
   const modal = $('#modal');
   const modalCard = $('#modalCard');
+  let modalCleanup = null;
 
-  function openModal(html, onMount) {
+  function runModalCleanup() {
+    const fn = modalCleanup;
+    modalCleanup = null;
+    if (fn) { try { fn(); } catch (e) { /* 忽略 */ } }
+  }
+  function openModal(html, onMount, opts = {}) {
+    if (modal.open) runModalCleanup();
+    modalCard.className = 'modal-card' + (opts.className ? ' ' + opts.className : '');
     modalCard.innerHTML = html;
+    modal.setAttribute('aria-label', opts.ariaLabel || '对话框');
     if (!modal.open) modal.showModal();
+    modalCleanup = opts.onClose || null;
     $$('[data-close]', modalCard).forEach(b => b.addEventListener('click', () => modal.close()));
     if (onMount) onMount(modalCard);
-    const first = modalCard.querySelector('input:not([type=hidden]), textarea');
-    if (first) setTimeout(() => { try { first.focus(); } catch (e) {} }, 40);
+    if (opts.focusFirst !== false) {
+      const first = modalCard.querySelector('input:not([type=hidden]), textarea');
+      if (first) setTimeout(() => { if (modal.open && first.isConnected) { try { first.focus(); } catch (e) {} } }, 40);
+    }
   }
   function closeModal() { if (modal.open) modal.close(); }
+  modal.addEventListener('close', () => {
+    if (!modal.open) {
+      runModalCleanup();
+      modalCard.className = 'modal-card';
+    }
+  });
   modal.addEventListener('click', (e) => { if (e.target === modal) modal.close(); });
 
   function toast(msg, opts = {}) {
@@ -551,13 +569,103 @@
       if (listLine(line)) {
         flushPara();
         const items = [];
-        while (i < lines.length) { const it = listLine(lines[i]); if (!it) break; items.push(it); i++; }
+        while (i < lines.length) {
+          const it = listLine(lines[i]);
+          if (it) { items.push(it); i++; continue; }
+          let j = i;
+          while (j < lines.length && !lines[j].trim()) j++;
+          const next = j < lines.length ? listLine(lines[j]) : null;
+          const prev = items[items.length - 1];
+          if (next && prev && next.ordered === prev.ordered && next.indent === prev.indent) {
+            i = j;
+            continue;
+          }
+          break;
+        }
         out.push(buildList(items)); continue;
       }
       para.push(line); i++;
     }
     flushPara();
     return out.join('\n');
+  }
+
+  function markdownLooksLikeBlock(text) {
+    return /(^|\n)\s{0,3}(?:#{1,3}\s+|[-*+]\s+|\d+[.)]\s+|>\s?|```|\|.+\|)/m.test(text);
+  }
+
+  function setCaretToEnd(el) {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    r.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  /** 某些浏览器会把整段 Markdown 塞进当前标题/段落里，这里把空壳块拆开。 */
+  function normalizeRichBlocks(root) {
+    if (!root) return;
+    const blockTag = /^(H[1-6]|P|DIV|UL|OL|LI|BLOCKQUOTE|PRE|TABLE|HR)$/;
+    const wrappers = 'h1,h2,h3,h4,h5,h6,p,div,li,blockquote';
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const el of Array.from(root.querySelectorAll(wrappers))) {
+        if (!el.parentNode) continue;
+        if (!Array.from(el.children).some(c => blockTag.test(c.tagName))) continue;
+        const clone = el.cloneNode(true);
+        for (const c of Array.from(clone.children)) if (blockTag.test(c.tagName)) c.remove();
+        if (clone.textContent.trim() || clone.querySelector('strong,em,code,a,br,img')) continue;
+        const frag = document.createDocumentFragment();
+        while (el.firstChild) frag.appendChild(el.firstChild);
+        el.replaceWith(frag);
+        changed = true;
+      }
+    }
+  }
+
+  /** 粘贴纯文本时识别 Markdown，并转成安全的所见即所得 HTML；普通单行文字仍按原样插入。 */
+  function insertRichText(text) {
+    const raw = String(text || '').replace(/\r\n?/g, '\n');
+    if (!raw) return;
+    const block = raw.includes('\n') || markdownLooksLikeBlock(raw);
+    let html;
+    if (block) {
+      html = renderMarkdown(raw);
+    } else {
+      html = esc(raw)
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>');
+    }
+    if (!html) return;
+    if (!block && html === esc(raw)) {
+      document.execCommand('insertText', false, raw);
+      return;
+    }
+
+    const editor = $('#richEditor');
+    if (block && editor) {
+      const sel = window.getSelection();
+      const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+      const inside = !!(range && editor.contains(range.commonAncestorContainer));
+      const compact = (val) => String(val || '').replace(/[\s\u200b\ufeff]+/g, '');
+      const editorEmpty = !compact(editor.innerText) && !editor.querySelector('img,hr,table,ul,ol,blockquote,pre');
+      const wholeSelected = !!(inside && range && !range.collapsed && compact(range.toString()) === compact(editor.innerText));
+      if (inside && (editorEmpty || wholeSelected)) {
+        editor.innerHTML = html;
+        setCaretToEnd(editor);
+        return;
+      }
+    }
+
+    const ok = document.execCommand('insertHTML', false, html);
+    if (!ok) {
+      document.execCommand('insertText', false, raw);
+    } else if (block) {
+      normalizeRichBlocks($('#richEditor'));
+    }
   }
 
   /** 把 contenteditable 里的排版结果转回 Markdown（只支持档案用到的那些格式）。 */
@@ -846,7 +954,7 @@
   // ------------------------------------------------------------------
   // 本文目录（纸张左侧的页边目录；空间够时出现，可收起成细条；点跳转、滚动高亮）
   // ------------------------------------------------------------------
-  const OUTLINE_MIN_WIDTH = 940; // 桌面区宽度 ≥ 此值才显示目录；太窄时自动隐藏，把空间让给稿纸
+  const OUTLINE_MIN_WIDTH = 640; // 桌面区宽度 ≥ 此值才显示目录；太窄时自动隐藏，把空间让给稿纸
   let outlineSignature = '';
 
   function updateDocOutline(force = false) {
@@ -1129,44 +1237,98 @@
     return kind === 'outline' || !!(state.doc && state.doc.is_chapter);
   }
 
-  function availableEngines() {
-    const list = (state.ai && state.ai.engines) || [];
-    return list.filter(e => e && e.available);
+  function aiProviders() {
+    const out = [];
+    const engines = (state.ai && state.ai.engines) || [];
+    for (const e of engines) {
+      if (e && e.available) out.push({ id: e.id, label: e.label || e.id, kind: 'cli', path: e.path || '' });
+    }
+    const api = (state.ai && state.ai.api) || {};
+    if (api.configured) {
+      out.push({
+        id: 'api',
+        label: api.model ? `自定义 API · ${api.model}` : '自定义 API',
+        kind: 'api',
+        model: api.model || '',
+      });
+    }
+    return out;
   }
 
-  /** 初始化「本机 AI」下拉框：只列检测到的引擎；上次选的若已不可用则回到默认 */
+  function currentAiProvider() {
+    return aiProviders().find(p => p.id === state.aiEngine) || null;
+  }
+
+  function rememberAiEngine(id) {
+    state.aiEngine = id || null;
+    try {
+      if (id) localStorage.setItem('mn-ai-engine', id);
+      else localStorage.removeItem('mn-ai-engine');
+    } catch (e) { /* 忽略 */ }
+  }
+
+  /** 初始化「AI 来源」下拉框：本机 CLI 与自定义 API 分组显示。 */
   function initAiEngineSelect() {
     const sel = $('#aiEngineSelect');
     if (!sel) return;
-    const list = availableEngines();
-    sel.innerHTML = list.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('');
-    if (!list.length) { state.aiEngine = null; return; }
-    let saved = state.aiEngine;
-    try { const v = localStorage.getItem('mn-ai-engine'); if (v) saved = v; } catch (e) { /* 忽略 */ }
-    if (!list.some(e => e.id === saved)) {
-      saved = (state.ai.default && list.some(e => e.id === state.ai.default)) ? state.ai.default : list[0].id;
+    const providers = aiProviders();
+    if (!providers.length) {
+      sel.innerHTML = '<option value="">还没有可用 AI</option>';
+      sel.disabled = true;
+      rememberAiEngine(null);
+      updateLocalAiHint();
+      return;
     }
-    state.aiEngine = saved;
+    const cli = providers.filter(p => p.kind === 'cli');
+    const apiList = providers.filter(p => p.kind === 'api');
+    let html = '';
+    if (cli.length) {
+      html += `<optgroup label="本机命令行">` + cli.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('') + `</optgroup>`;
+    }
+    if (apiList.length) {
+      html += `<optgroup label="自定义 API">` + apiList.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('') + `</optgroup>`;
+    }
+    sel.innerHTML = html;
+    let saved = state.aiEngine;
+    if (!providers.some(p => p.id === saved) && state.ai && state.ai.selected) saved = state.ai.selected;
+    if (!providers.some(p => p.id === saved) && state.ai && state.ai.default) saved = state.ai.default;
+    if (!providers.some(p => p.id === saved)) saved = providers[0].id;
+    rememberAiEngine(saved);
     sel.value = saved;
+    sel.disabled = state.assistant.busy;
     updateLocalAiHint();
   }
 
   function updateLocalAiHint() {
     const el = $('#localAiHint');
     if (!el) return;
-    const cur = availableEngines().find(e => e.id === state.aiEngine);
-    if (cur) el.textContent = `用本机已登录的 ${cur.label} 直接写（约几十秒，会消耗额度），结果同样先放进上面的框里。`;
+    const providers = aiProviders();
+    if (!providers.length) {
+      el.textContent = '还没有可用的 AI。点“AI 设置”识别本机 CLI，或填写自己的 API。';
+      return;
+    }
+    const cur = currentAiProvider();
+    if (!cur) { el.textContent = '选一个可用的 AI 来源，或者打开「AI 设置」重新识别。'; return; }
+    if (cur.kind === 'api') {
+      el.textContent = `用自定义 API（${cur.model}）直接写；密钥只在本机使用，结果会先放进上面的框里。`;
+    } else {
+      el.textContent = `用本机已登录的 ${cur.label} 直接写（约几十秒，会消耗额度），结果会先放进上面的框里。`;
+    }
   }
 
   function updateAssistantState() {
     const kind = state.assistant.kind;
     const ok = userCanUse(kind);
     const busy = state.assistant.busy;
+    const hasProvider = aiProviders().length > 0;
     $('#applyBtn').disabled = !ok || busy;
-    $('#runAiBtn').disabled = !ok || busy;
-    $('#aiEngineSelect').disabled = busy;
+    $('#runAiBtn').disabled = !ok || busy || !hasProvider;
+    $('#aiEngineSelect').disabled = busy || !hasProvider;
     $('#copyPackBtn').disabled = !ok || busy;
-    $('#localAI').hidden = availableEngines().length === 0;
+    const runText = $('#runAiText');
+    if (runText) runText.textContent = busy ? 'AI 正在写…' : '让 AI 直接写';
+    $('#localAI').hidden = false;
+    updateLocalAiHint();
   }
 
   function setAsstKind(kind) {
@@ -1212,6 +1374,329 @@
   function openAssistant() { setAssistantOpen(true); }
   function closeAssistant() { setAssistantOpen(false); }
   function toggleAssistant() { setAssistantOpen(!state.assistant.open); }
+
+
+  // ------------------------------------------------------------------
+  // AI 设置：本机 CLI / 自定义 API
+  // ------------------------------------------------------------------
+  const CLI_META = {
+    codex: { command: 'codex' },
+    claude: { command: 'claude' },
+    gemini: { command: 'gemini' },
+    opencode: { command: 'opencode' },
+  };
+
+  function syncEngineAfterConfigChange() {
+    const providers = aiProviders();
+    const ids = providers.map(p => p.id);
+    if (!state.aiEngine || !ids.includes(state.aiEngine)) {
+      const next = (state.ai && state.ai.selected && ids.includes(state.ai.selected) ? state.ai.selected : null)
+        || (state.ai && state.ai.default && ids.includes(state.ai.default) ? state.ai.default : null)
+        || ids[0] || null;
+      rememberAiEngine(next);
+    }
+    initAiEngineSelect();
+  }
+
+  async function showAiConfig(initialTab) {
+    let status;
+    try {
+      status = await api('/api/ai/config');
+    } catch (e) {
+      status = state.ai;
+      toast(e.message || '没能读取 AI 配置', { type: 'error' });
+    }
+    state.ai = status || { engines: [], default: null, selected: null, api: {} };
+    initAiEngineSelect();
+    const firstApi = state.ai.api || {};
+    const hasCli = (state.ai.engines || []).some(e => e.available);
+    let tab = initialTab === 'api' ? 'api' : 'local';
+    if (initialTab !== 'api' && !hasCli && firstApi.configured) tab = 'api';
+    let draft = {
+      base_url: firstApi.base_url || '',
+      model: firstApi.model || '',
+      api_key: '',
+      show_key: false,
+    };
+    let feedback = { kind: '', text: '' };
+    let busy = '';
+    let clearArmed = false;
+    let alive = true;
+
+    function tabButton(id, title, sub) {
+      return `<button type="button" class="config-tab ${tab === id ? 'on' : ''}" role="tab" aria-selected="${tab === id}" data-ai-tab="${id}"><b>${title}</b><span>${sub}</span></button>`;
+    }
+
+    function cliBody() {
+      const engines = state.ai.engines || [];
+      const activeCli = aiProviders().some(p => p.id === state.aiEngine && p.kind === 'cli') ? state.aiEngine : null;
+      const selected = activeCli || state.ai.selected || ((state.ai.default && state.ai.default !== 'api') ? state.ai.default : null);
+      const rows = engines.map(e => {
+        const meta = CLI_META[e.id] || { command: e.id };
+        const isDefault = selected === e.id || (!selected && state.ai.default === e.id);
+        const path = e.available ? (e.path || meta.command) : `未检测到 ${meta.command} 命令`;
+        return `<div class="cli-row ${e.available ? 'is-ready' : ''}">
+          <span class="status-dot ${e.available ? 'ok' : ''}" aria-hidden="true"></span>
+          <div class="cli-main">
+            <div class="cli-title-line"><b>${esc(e.label || e.id)}</b>${isDefault ? '<span class="seal-tag">当前默认</span>' : ''}</div>
+            <code class="cli-path" title="${esc(path)}">${esc(path)}</code>
+          </div>
+          <div class="cli-side">
+            <span class="cli-state">${e.available ? '可以使用' : '未安装'}</span>
+            ${e.available ? `<button type="button" class="btn btn-ghost btn-sm" data-default-cli="${esc(e.id)}" ${isDefault || busy === 'cli' ? 'disabled' : ''}>${isDefault ? '已设为默认' : '设为默认'}</button>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      return `<div class="config-pane-head">
+          <div><h3>本机命令行</h3><p class="config-pane-desc">自动识别这台电脑上已经装好并登录的 AI。写作时只用只读参数，不会自动改动你的稿子。</p></div>
+          <button type="button" class="btn btn-ghost btn-sm" id="refreshCliBtn" ${busy === 'cli' ? 'disabled' : ''}>${busy === 'cli' ? '<span class="spin"></span>识别中…' : '重新识别'}</button>
+        </div>
+        <div class="cli-list">${rows || '<p class="run-empty">没有发现支持的命令行工具。</p>'}</div>
+        ${feedback.text && tab === 'local' ? `<p class="config-feedback ${esc(feedback.kind)}" role="status">${esc(feedback.text)}</p>` : ''}
+        <div class="config-note"><b>怎么用？</b> 本机有可用 CLI 时，回到写作助手选择它，点「让 AI 直接写」。没装 CLI 也没关系，切到「自定义 API」即可。</div>`;
+    }
+
+    function apiBody() {
+      const api = state.ai.api || {};
+      return `<div class="config-pane-head">
+          <div><h3>自定义 API</h3><p class="config-pane-desc">接入兼容 OpenAI Chat Completions 的服务。地址填到版本号为止，写作台会自动补 <code>/chat/completions</code>。</p></div>
+          ${api.configured ? '<span class="config-saved-tag">已保存</span>' : ''}
+        </div>
+        <form class="api-config-form" id="apiConfigForm" novalidate>
+          <div class="form-field">
+            <label for="apiBaseUrl">API 地址</label>
+            <input id="apiBaseUrl" name="base_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1" value="${esc(draft.base_url)}">
+            <p class="field-help">例如 https://api.openai.com/v1 或 http://127.0.0.1:11434/v1</p>
+          </div>
+          <div class="form-field">
+            <label for="apiKey">API Key <span class="opt">本地服务可不填</span></label>
+            <div class="key-input-wrap">
+              <input id="apiKey" name="api_key" type="${draft.show_key ? 'text' : 'password'}" autocomplete="new-password" spellcheck="false" placeholder="${api.has_key ? '已保存，留空不修改' : 'sk-...'}" value="${esc(draft.api_key)}">
+              <button type="button" class="key-toggle" id="apiKeyToggle" aria-label="${draft.show_key ? '隐藏 API Key' : '显示 API Key'}">${draft.show_key ? '隐藏' : '显示'}</button>
+            </div>
+            <p class="field-help">${api.has_key ? '本机已保存一个 Key，页面不会再次显示完整内容；留空会继续使用它。' : '密钥只保存在本机，不会从页面回传。'}</p>
+          </div>
+          <div class="form-field">
+            <label for="apiModel">模型名称</label>
+            <input id="apiModel" name="model" type="text" autocomplete="off" spellcheck="false" placeholder="例如：gpt-4.1-mini / deepseek-chat" value="${esc(draft.model)}">
+          </div>
+          <div class="api-config-actions">
+            <button type="button" class="btn btn-ghost" id="apiTestBtn" ${busy === 'test' || busy === 'save' ? 'disabled' : ''}>${busy === 'test' ? '<span class="spin"></span>正在测试…' : '测试连接'}</button>
+            <button type="submit" class="btn btn-primary" id="apiSaveBtn" ${busy === 'test' || busy === 'save' ? 'disabled' : ''}>${busy === 'save' ? '<span class="spin"></span>正在保存…' : '保存并使用'}</button>
+          </div>
+          <p class="config-feedback ${esc(feedback.kind)}" id="apiFeedback" role="status">${esc(feedback.text || '测试连接会发送一次很短的请求，可能消耗少量额度。')}</p>
+          ${api.configured ? `<div class="api-danger-row"><button type="button" class="link-btn danger-link" id="apiClearBtn">${clearArmed ? '确认清除本机保存的 API 配置' : '清除已保存的 API 配置'}</button>${clearArmed ? '<span class="danger-note">会删除地址、模型和 Key</span>' : ''}</div>` : ''}
+        </form>`;
+    }
+
+    function modalHtml() {
+      const availableCount = (state.ai.engines || []).filter(e => e.available).length;
+      const api = state.ai.api || {};
+      return `<div class="ai-config-head">
+          <div>
+            <p class="modal-kicker">AI 接入 · 只在本机保存</p>
+            <h2>把 AI 接到这张书桌上</h2>
+            <p class="modal-lede">选一台已经登录的本机命令行，或者接入你自己的 API。无论哪种，写出来的内容都会先回到回复框，再由你决定要不要用。</p>
+          </div>
+          <button type="button" class="icon-btn icon-btn-sm" data-close title="关闭" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+        </div>
+        <div class="ai-config-layout">
+          <nav class="ai-config-nav" role="tablist" aria-label="AI 来源">
+            ${tabButton('local', '本机命令行', `${availableCount} 个可用`)}
+            ${tabButton('api', '自定义 API', api.configured ? '已配置' : '未配置')}
+          </nav>
+          <section class="ai-config-panel" role="tabpanel">${tab === 'local' ? cliBody() : apiBody()}</section>
+        </div>
+        <div class="ai-config-foot">
+          <span><svg class="icon"><use href="#i-check"/></svg>配置只保存在这台电脑上，密钥不会回显</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-close>完成</button>
+        </div>`;
+    }
+
+    function rerender(focusSelector) {
+      if (!alive || !modal.open) return;
+      modalCard.innerHTML = modalHtml();
+      bind();
+      if (focusSelector) {
+        const el = modalCard.querySelector(focusSelector);
+        if (el) setTimeout(() => { if (el.isConnected) { try { el.focus(); } catch (e) {} } }, 20);
+      }
+    }
+
+    function readDraft() {
+      const base = modalCard.querySelector('#apiBaseUrl');
+      const key = modalCard.querySelector('#apiKey');
+      const model = modalCard.querySelector('#apiModel');
+      if (base) draft.base_url = base.value;
+      if (key) draft.api_key = key.value;
+      if (model) draft.model = model.value;
+    }
+
+    function scanCli() {
+      if (busy) return;
+      busy = 'cli';
+      feedback = { kind: '', text: '' };
+      rerender();
+      api('/api/ai/config').then((next) => {
+        state.ai = next;
+        initAiEngineSelect();
+        busy = '';
+        const n = (next.engines || []).filter(e => e.available).length;
+        feedback = { kind: 'ok', text: n ? `重新识别完成：发现 ${n} 个可用的本机命令行。` : '重新识别完成：暂未发现可用的本机命令行。' };
+        rerender();
+      }).catch((e) => {
+        busy = '';
+        feedback = { kind: 'error', text: e.message || '识别失败，请再试一次。' };
+        rerender();
+      });
+    }
+
+    function setCliDefault(id) {
+      if (busy) return;
+      const provider = (state.ai.engines || []).find(e => e.id === id);
+      busy = 'cli';
+      feedback = { kind: '', text: '' };
+      rerender();
+      api('/api/ai/config', { method: 'PUT', body: { default_engine: id } }).then((next) => {
+        state.ai = next;
+        rememberAiEngine(id);
+        initAiEngineSelect();
+        busy = '';
+        feedback = { kind: 'ok', text: `已把 ${provider ? provider.label : id} 设为默认。` };
+        rerender();
+        toast(`已把 ${provider ? provider.label : id} 设为默认`);
+      }).catch((e) => {
+        busy = '';
+        feedback = { kind: 'error', text: e.message || '设置失败，请再试一次。' };
+        rerender();
+      });
+    }
+
+    function testApi() {
+      if (busy) return;
+      readDraft();
+      if (!draft.base_url.trim() || !draft.model.trim()) {
+        feedback = { kind: 'error', text: '先把 API 地址和模型名称填好，再测试连接。' };
+        rerender(!draft.base_url.trim() ? '#apiBaseUrl' : '#apiModel');
+        return;
+      }
+      busy = 'test';
+      feedback = { kind: '', text: '正在发送一次很短的测试请求…' };
+      rerender();
+      api('/api/ai/test', {
+        method: 'POST',
+        body: { base_url: draft.base_url.trim(), model: draft.model.trim(), api_key: draft.api_key },
+      }).then((res) => {
+        busy = '';
+        feedback = { kind: 'ok', text: `${res.message || '连接成功'}${res.latency_ms != null ? ` · ${res.latency_ms} ms` : ''}` };
+        rerender();
+      }).catch((e) => {
+        busy = '';
+        feedback = { kind: 'error', text: e.message || '连接测试失败，请检查地址、Key 和模型。' };
+        rerender();
+      });
+    }
+
+    function saveApi() {
+      if (busy) return;
+      readDraft();
+      if (!draft.base_url.trim() || !draft.model.trim()) {
+        feedback = { kind: 'error', text: 'API 地址和模型名称都需要填写。' };
+        rerender(!draft.base_url.trim() ? '#apiBaseUrl' : '#apiModel');
+        return;
+      }
+      busy = 'save';
+      feedback = { kind: '', text: '正在保存到本机…' };
+      rerender();
+      api('/api/ai/config', {
+        method: 'PUT',
+        body: {
+          base_url: draft.base_url.trim(),
+          model: draft.model.trim(),
+          api_key: draft.api_key,
+          default_engine: 'api',
+        },
+      }).then((next) => {
+        state.ai = next;
+        rememberAiEngine('api');
+        initAiEngineSelect();
+        busy = '';
+        if (alive) {
+          closeModal();
+          toast('自定义 API 已保存，并设为当前 AI');
+        }
+      }).catch((e) => {
+        busy = '';
+        feedback = { kind: 'error', text: e.message || '保存失败，请检查配置。' };
+        rerender();
+      });
+    }
+
+    function clearApi() {
+      if (busy) return;
+      if (!clearArmed) {
+        clearArmed = true;
+        rerender();
+        return;
+      }
+      busy = 'save';
+      api('/api/ai/config', { method: 'DELETE' }).then((next) => {
+        state.ai = next;
+        draft = { base_url: '', model: '', api_key: '', show_key: false };
+        clearArmed = false;
+        busy = '';
+        syncEngineAfterConfigChange();
+        feedback = { kind: 'ok', text: '已清除本机保存的自定义 API 配置。' };
+        rerender();
+        toast('已清除保存的自定义 API');
+      }).catch((e) => {
+        busy = '';
+        clearArmed = false;
+        feedback = { kind: 'error', text: e.message || '清除失败，请再试一次。' };
+        rerender();
+      });
+    }
+
+    function bind() {
+      modalCard.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => modal.close()));
+      modalCard.querySelectorAll('[data-ai-tab]').forEach(btn => btn.addEventListener('click', () => {
+        if (busy) return;
+        readDraft();
+        tab = btn.dataset.aiTab === 'api' ? 'api' : 'local';
+        feedback = { kind: '', text: '' };
+        clearArmed = false;
+        rerender(tab === 'api' ? '#apiBaseUrl' : null);
+      }));
+      const refresh = modalCard.querySelector('#refreshCliBtn');
+      if (refresh) refresh.addEventListener('click', scanCli);
+      modalCard.querySelectorAll('[data-default-cli]').forEach(btn => btn.addEventListener('click', () => setCliDefault(btn.dataset.defaultCli)));
+      const baseEl = modalCard.querySelector('#apiBaseUrl');
+      const keyEl = modalCard.querySelector('#apiKey');
+      const modelEl = modalCard.querySelector('#apiModel');
+      if (baseEl) baseEl.addEventListener('input', () => { draft.base_url = baseEl.value; });
+      if (keyEl) keyEl.addEventListener('input', () => { draft.api_key = keyEl.value; });
+      if (modelEl) modelEl.addEventListener('input', () => { draft.model = modelEl.value; });
+      const toggle = modalCard.querySelector('#apiKeyToggle');
+      if (toggle) toggle.addEventListener('click', () => {
+        readDraft();
+        draft.show_key = !draft.show_key;
+        rerender('#apiKey');
+      });
+      const testBtn = modalCard.querySelector('#apiTestBtn');
+      if (testBtn) testBtn.addEventListener('click', testApi);
+      const form = modalCard.querySelector('#apiConfigForm');
+      if (form) form.addEventListener('submit', (ev) => { ev.preventDefault(); saveApi(); });
+      const clearBtn = modalCard.querySelector('#apiClearBtn');
+      if (clearBtn) clearBtn.addEventListener('click', clearApi);
+    }
+
+    openModal(modalHtml(), () => bind(), {
+      className: 'modal-card-ai',
+      ariaLabel: 'AI 配置',
+      focusFirst: tab === 'api',
+      onClose: () => { alive = false; },
+    });
+  }
 
   function openPackModal(data, note) {
     openModal(`<h2>写作包</h2>
@@ -1304,41 +1789,437 @@
     await performApply(reply);
   }
 
+  function aiRunCopy(kind) {
+    if (kind === 'continue') return { running: '正在续写这一章', done: '续写好了，看看这一稿', failed: '这一章没续成' };
+    if (kind === 'polish') return { running: '正在润色这一章', done: '润色好了，看看这一稿', failed: '这一章没润成' };
+    return { running: '正在策划下一章细纲', done: '细纲写好了，看看这一版', failed: '细纲没写出来' };
+  }
+
+  function showAiRunModal(payload, provider) {
+    const copy = aiRunCopy(payload.kind);
+    let alive = true;
+    let running = false;
+    let finished = false;
+    let stopped = false;
+    let controller = null;
+    let currentRunId = null;
+    let timer = null;
+    let startedAt = 0;
+    let thinking = '';
+    let output = '';
+    let reasoningTokens = 0;
+    let currentLabel = provider.label || provider.id;
+    const $r = (sel) => modalCard.querySelector(sel);
+
+    const modalHtml = `<div class="run-modal-head">
+        <div class="run-head-copy">
+          <p class="modal-kicker">AI 手记 · <span id="runProviderTag">${esc(currentLabel)}</span></p>
+          <h2 id="runTitle">${esc(copy.running)}</h2>
+          <p class="run-sub" id="runSub">正在读取书稿档案，准备动笔…</p>
+        </div>
+        <div class="run-head-side">
+          <span class="run-state" id="runState"><i class="run-dot" aria-hidden="true"></i><span id="runStateText">思考中</span></span>
+          <button type="button" class="icon-btn icon-btn-sm" data-close title="关闭" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+        </div>
+      </div>
+      <div class="run-progress" id="runProgress" aria-hidden="true"><i></i></div>
+      <div class="run-body">
+        <section class="run-pane run-thinking" aria-label="思考手记">
+          <div class="run-pane-head"><span class="run-pane-title">思考手记</span><span class="run-pane-note">模型公开的思考摘要</span></div>
+          <div class="run-scroll" id="runThinkingScroll">
+            <p class="run-empty" id="runThinkingEmpty">正在等待模型公开思考摘要…</p>
+            <div class="run-thinking-text" id="runThinkingText" hidden></div>
+          </div>
+        </section>
+        <section class="run-pane run-output" aria-label="成稿">
+          <div class="run-pane-head"><span class="run-pane-title">成稿</span><span class="run-pane-note" id="runCharCount">0 字</span></div>
+          <div class="run-scroll run-output-scroll" id="runOutputScroll" tabindex="0">
+            <p class="run-empty" id="runOutputEmpty">稿子会在这里逐段出现…</p>
+            <div class="run-output-text markdown is-streaming" id="runOutputText" hidden></div>
+          </div>
+        </section>
+      </div>
+      <div class="run-error" id="runError" hidden>
+        <p id="runErrorMessage"></p>
+        <button type="button" class="link-btn" id="runOpenConfigBtn">打开 AI 设置</button>
+      </div>
+      <div class="run-footer">
+        <span class="run-meta" id="runMeta">已用时 0 秒</span>
+        <div class="run-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="runCopyBtn" hidden>复制正文</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="runRetryBtn" hidden>重新生成</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="runStopBtn">先停下</button>
+          <button type="button" class="btn btn-primary btn-sm" id="runAcceptBtn" hidden>收下并回到书桌</button>
+        </div>
+      </div>`;
+
+    function setRunState(state, text) {
+      const box = $r('#runState');
+      const label = $r('#runStateText');
+      if (box) box.className = 'run-state' + (state ? ' is-' + state : '');
+      if (label) label.textContent = text;
+    }
+    function setProgress(state) {
+      const bar = $r('#runProgress');
+      if (bar) bar.className = 'run-progress' + (state ? ' is-' + state : '');
+    }
+    function updateMeta(final) {
+      const el = $r('#runMeta');
+      if (!el) return;
+      const sec = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+      el.textContent = final ? `共用时 ${sec} 秒` : `已用时 ${sec} 秒`;
+    }
+    function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
+    function makeRunId() {
+      return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    }
+    function cancelServerRun(id) {
+      if (!id) return;
+      fetch('/api/ai/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ run_id: id }),
+        keepalive: true,
+      }).catch(() => {});
+    }
+    function startTimer() {
+      stopTimer();
+      startedAt = Date.now();
+      updateMeta(false);
+      timer = setInterval(() => updateMeta(false), 500);
+    }
+    function nearBottom(el) {
+      return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80 || el.scrollTop === 0;
+    }
+    function appendThinking(delta) {
+      if (!delta) return;
+      const scroller = $r('#runThinkingScroll');
+      const stick = nearBottom(scroller);
+      thinking += delta;
+      const empty = $r('#runThinkingEmpty');
+      const text = $r('#runThinkingText');
+      if (empty) empty.hidden = true;
+      if (text) { text.hidden = false; text.textContent = thinking; }
+      if (stick) scroller.scrollTop = scroller.scrollHeight;
+    }
+    function appendOutput(delta) {
+      if (!delta) return;
+      const scroller = $r('#runOutputScroll');
+      const stick = nearBottom(scroller);
+      output += delta;
+      const empty = $r('#runOutputEmpty');
+      const text = $r('#runOutputText');
+      const count = $r('#runCharCount');
+      if (empty) empty.hidden = true;
+      if (text) { text.hidden = false; text.textContent = output; }
+      if (count) count.textContent = `${fmt(countWordsClient(output))} 字`;
+      if (stick) scroller.scrollTop = scroller.scrollHeight;
+    }
+    function captureUsage(usage) {
+      if (!usage) return;
+      const n = Number(usage.reasoning_output_tokens || usage.reasoning_tokens || 0);
+      if (n > 0) reasoningTokens = n;
+    }
+    function handleEvent(ev) {
+      if (!alive || !ev || !ev.type) return;
+      if (ev.type === 'start') {
+        if (ev.engine_label) currentLabel = ev.engine_label;
+        const tag = $r('#runProviderTag');
+        if (tag) tag.textContent = currentLabel;
+        const sub = $r('#runSub');
+        if (sub && ev.sources && ev.sources.length) {
+          sub.textContent = `已装入 ${ev.sources.join('、')}，模型正在组织内容…`;
+        }
+      } else if (ev.type === 'status') {
+        if (ev.target === 'output') {
+          if (!output) {
+            const outEmpty = $r('#runOutputEmpty');
+            if (outEmpty) outEmpty.textContent = ev.message || '等待模型返回成稿…';
+          }
+        } else if (!thinking) {
+          const empty = $r('#runThinkingEmpty');
+          if (empty) empty.textContent = ev.message || '正在等待模型响应…';
+        }
+      } else if (ev.type === 'thinking') {
+        appendThinking(ev.delta || '');
+      } else if (ev.type === 'output') {
+        appendOutput(ev.delta || '');
+      } else if (ev.type === 'usage') {
+        captureUsage(ev.usage);
+      } else if (ev.type === 'done') {
+        finishDone(ev);
+      } else if (ev.type === 'error') {
+        finishError(ev.message || 'AI 生成失败');
+      }
+    }
+    function finishDone(ev) {
+      if (!alive || finished) return;
+      finished = true;
+      running = false;
+      currentRunId = null;
+      stopTimer();
+      updateMeta(true);
+      if (ev && ev.text && String(ev.text).length >= output.length) output = String(ev.text);
+      if (ev && ev.thinking && String(ev.thinking).length >= thinking.length) thinking = String(ev.thinking);
+      if (ev) captureUsage(ev.usage);
+      const outputText = $r('#runOutputText');
+      const outputEmpty = $r('#runOutputEmpty');
+      const outputScroll = $r('#runOutputScroll');
+      if (output) {
+        if (outputEmpty) outputEmpty.hidden = true;
+        if (outputText) {
+          outputText.hidden = false;
+          outputText.classList.remove('is-streaming');
+          outputText.innerHTML = renderMarkdown(output);
+        }
+      } else if (outputEmpty) {
+        outputEmpty.hidden = false;
+        outputEmpty.textContent = '这次没有收到可用的正文。';
+      }
+      const thText = $r('#runThinkingText');
+      const thEmpty = $r('#runThinkingEmpty');
+      if (thinking) {
+        if (thEmpty) thEmpty.hidden = true;
+        if (thText) { thText.hidden = false; thText.textContent = thinking; }
+      } else if (thEmpty) {
+        thEmpty.hidden = false;
+        thEmpty.textContent = reasoningTokens > 0
+          ? `本次推理约 ${fmt(reasoningTokens)} tokens，但 ${currentLabel} 没有公开可读的思考内容。`
+          : `这次 ${currentLabel} 只返回了成稿，没有公开思考摘要。`;
+      }
+      const reply = $('#aiReply');
+      if (reply) reply.value = output;
+      const title = $r('#runTitle');
+      if (title) title.textContent = copy.done;
+      const sub = $r('#runSub');
+      if (sub) sub.textContent = '已经放进下面的回复框。你可以先关掉这里，确认满意后再点「用上」。';
+      setRunState('done', '写好了');
+      setProgress('done');
+      const stopBtn = $r('#runStopBtn');
+      const retryBtn = $r('#runRetryBtn');
+      const copyBtn = $r('#runCopyBtn');
+      const acceptBtn = $r('#runAcceptBtn');
+      if (stopBtn) stopBtn.hidden = true;
+      if (retryBtn) retryBtn.hidden = false;
+      if (copyBtn) copyBtn.hidden = !output;
+      if (acceptBtn) acceptBtn.hidden = !output;
+      const errorBox = $r('#runError');
+      if (errorBox) errorBox.hidden = true;
+      if (outputScroll) outputScroll.scrollTop = 0;
+      state.assistant.busy = false;
+      updateAssistantState();
+    }
+    function finishError(message) {
+      if (!alive || finished) return;
+      finished = true;
+      running = false;
+      currentRunId = null;
+      stopTimer();
+      updateMeta(true);
+      setRunState('error', '没写成');
+      setProgress('error');
+      const title = $r('#runTitle');
+      if (title) title.textContent = copy.failed;
+      const sub = $r('#runSub');
+      if (sub) sub.textContent = '可以看看下面的提示，换一个来源或稍后再试。';
+      const errorBox = $r('#runError');
+      const errorMsg = $r('#runErrorMessage');
+      if (errorBox) errorBox.hidden = false;
+      if (errorMsg) errorMsg.textContent = message;
+      const stopBtn = $r('#runStopBtn');
+      const retryBtn = $r('#runRetryBtn');
+      const copyBtn = $r('#runCopyBtn');
+      const acceptBtn = $r('#runAcceptBtn');
+      if (stopBtn) stopBtn.hidden = true;
+      if (retryBtn) retryBtn.hidden = false;
+      if (copyBtn) copyBtn.hidden = !output;
+      if (acceptBtn) acceptBtn.hidden = true;
+      state.assistant.busy = false;
+      updateAssistantState();
+    }
+    function stopRun() {
+      if (!alive || !running || finished) return;
+      running = false;
+      stopped = true;
+      stopTimer();
+      updateMeta(true);
+      cancelServerRun(currentRunId);
+      currentRunId = null;
+      if (controller) { try { controller.abort(); } catch (e) {} controller = null; }
+      setRunState('stopped', '已停下');
+      setProgress('stopped');
+      const title = $r('#runTitle');
+      if (title) title.textContent = '先停在这里';
+      const sub = $r('#runSub');
+      if (sub) sub.textContent = '这次的内容没有自动放进回复框，可以重新生成。';
+      const stopBtn = $r('#runStopBtn');
+      const retryBtn = $r('#runRetryBtn');
+      const copyBtn = $r('#runCopyBtn');
+      const acceptBtn = $r('#runAcceptBtn');
+      if (stopBtn) stopBtn.hidden = true;
+      if (retryBtn) retryBtn.hidden = false;
+      if (copyBtn) copyBtn.hidden = !output;
+      if (acceptBtn) acceptBtn.hidden = true;
+      state.assistant.busy = false;
+      updateAssistantState();
+    }
+    function resetRunUI() {
+      thinking = '';
+      output = '';
+      reasoningTokens = 0;
+      finished = false;
+      stopped = false;
+      const thText = $r('#runThinkingText');
+      const thEmpty = $r('#runThinkingEmpty');
+      if (thText) { thText.textContent = ''; thText.hidden = true; }
+      if (thEmpty) { thEmpty.hidden = false; thEmpty.textContent = '正在等待模型公开思考摘要…'; }
+      const outText = $r('#runOutputText');
+      const outEmpty = $r('#runOutputEmpty');
+      if (outText) { outText.innerHTML = ''; outText.hidden = true; outText.classList.add('is-streaming'); }
+      if (outEmpty) { outEmpty.hidden = false; outEmpty.textContent = '稿子会在这里逐段出现…'; }
+      const count = $r('#runCharCount');
+      if (count) count.textContent = '0 字';
+      const errorBox = $r('#runError');
+      if (errorBox) errorBox.hidden = true;
+      const title = $r('#runTitle');
+      if (title) title.textContent = copy.running;
+      const sub = $r('#runSub');
+      if (sub) sub.textContent = '正在读取书稿档案，准备动笔…';
+      setRunState('', '思考中');
+      setProgress('');
+      const stopBtn = $r('#runStopBtn');
+      const retryBtn = $r('#runRetryBtn');
+      const copyBtn = $r('#runCopyBtn');
+      const acceptBtn = $r('#runAcceptBtn');
+      if (stopBtn) stopBtn.hidden = false;
+      if (retryBtn) retryBtn.hidden = true;
+      if (copyBtn) copyBtn.hidden = true;
+      if (acceptBtn) acceptBtn.hidden = true;
+    }
+    function startStream() {
+      if (!alive) return;
+      resetRunUI();
+      running = true;
+      finished = false;
+      stopped = false;
+      state.assistant.busy = true;
+      updateAssistantState();
+      startTimer();
+      controller = new AbortController();
+      currentRunId = makeRunId();
+      const signal = controller.signal;
+      const runBody = Object.assign({}, payload, { run_id: currentRunId });
+      const url = `/api/books/${encodeURIComponent(state.book.name)}/ai/stream`;
+      (async () => {
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(runBody),
+            signal,
+          });
+          if (!res.ok) {
+            let data = null;
+            try { data = await res.json(); } catch (e) {}
+            throw new Error((data && data.error) || `请求失败（${res.status}）`);
+          }
+          if (!res.body) {
+            const raw = await res.text();
+            for (const line of raw.split('\n')) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              try { handleEvent(JSON.parse(trimmed)); } catch (e) {}
+            }
+          } else {
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = '';
+            while (true) {
+              const chunk = await reader.read();
+              if (chunk.done) break;
+              buf += decoder.decode(chunk.value, { stream: true });
+              let nl = buf.indexOf('\n');
+              while (nl >= 0) {
+                const line = buf.slice(0, nl).trim();
+                buf = buf.slice(nl + 1);
+                if (line) {
+                  try { handleEvent(JSON.parse(line)); } catch (e) {}
+                }
+                nl = buf.indexOf('\n');
+              }
+            }
+            buf += decoder.decode();
+            const tail = buf.trim();
+            if (tail) { try { handleEvent(JSON.parse(tail)); } catch (e) {} }
+          }
+          if (alive && running && !finished && !stopped) {
+            finishError('AI 连接提前结束了，请再试一次。');
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+          if (alive && !finished && !stopped) finishError(e.message || 'AI 生成失败，请再试一次。');
+        }
+      })();
+    }
+
+    openModal(modalHtml, (root) => {
+      root.querySelector('#runStopBtn').addEventListener('click', stopRun);
+      root.querySelector('#runRetryBtn').addEventListener('click', () => { if (!state.assistant.busy) startStream(); });
+      root.querySelector('#runCopyBtn').addEventListener('click', async () => {
+        if (!output) return;
+        const ok = await copyText(output);
+        toast(ok ? '已复制成稿' : '复制失败，请手动选中复制', ok ? {} : { type: 'error' });
+      });
+      root.querySelector('#runAcceptBtn').addEventListener('click', () => {
+        closeModal();
+        setTimeout(() => {
+          const ta = $('#aiReply');
+          if (ta) {
+            ta.focus();
+            try { ta.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+          }
+        }, 80);
+      });
+      root.querySelector('#runOpenConfigBtn').addEventListener('click', () => {
+        const isApi = payload.engine === 'api';
+        closeModal();
+        setTimeout(() => showAiConfig(isApi ? 'api' : 'local'), 30);
+      });
+      startStream();
+    }, {
+      className: 'modal-card-run',
+      ariaLabel: 'AI 写作过程',
+      focusFirst: false,
+      onClose: () => {
+        alive = false;
+        stopTimer();
+        if (running && currentRunId) cancelServerRun(currentRunId);
+        currentRunId = null;
+        if (controller) { try { controller.abort(); } catch (e) {} controller = null; }
+        state.assistant.busy = false;
+        updateAssistantState();
+      },
+    });
+  }
+
   async function onRunLocalAI() {
     const kind = state.assistant.kind;
     if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
     if (state.assistant.busy) return;
-    if (state.dirty) await saveNow();
-    state.assistant.busy = true;
-    const btn = $('#runAiBtn');
-    const txt = $('#runAiText');
-    const originalText = txt.textContent;
-    const spin = document.createElement('span');
-    spin.className = 'spin';
-    btn.insertBefore(spin, txt);
-    txt.textContent = '正在想、正在写，请稍等…';
-    updateAssistantState();
-    try {
-      const engine = state.aiEngine;
-      if (!engine) throw new Error('本机没有检测到可用的 AI 命令行');
-      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/ai`, {
-        method: 'POST',
-        body: { kind, path: state.doc ? state.doc.path : null, extra: $('#extraNote').value, engine },
-      });
-      $('#aiReply').value = data.text;
-      toast('写好了！看看下面的内容，满意就点「用上」', { duration: 5000 });
-      try { $('#aiReply').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
-    } catch (e) {
-      openModal(`<h2>本机 AI 这次没写成</h2>
-        <p class="modal-text">${esc(e.message)}</p>
-        <p class="modal-text">可以改用上面的「复制写作包」，去网页 AI 里写，效果一样。</p>
-        <div class="modal-actions"><button type="button" class="btn btn-primary" data-close>知道了</button></div>`);
-    } finally {
-      spin.remove();
-      txt.textContent = originalText;
-      state.assistant.busy = false;
-      updateAssistantState();
+    const provider = currentAiProvider();
+    if (!provider) {
+      toast('还没有可用的 AI，请先打开「AI 设置」', { type: 'error' });
+      showAiConfig('api');
+      return;
     }
+    if (state.dirty) await saveNow();
+    const payload = {
+      kind,
+      path: state.doc ? state.doc.path : null,
+      extra: $('#extraNote').value,
+      engine: provider.id,
+    };
+    showAiRunModal(payload, provider);
   }
 
   async function undoLastApply() {
@@ -1372,7 +2253,7 @@
       <ol class="help-steps">
         <li><b>选一本书</b>：回到书架点「新建一本书」，或者点开书架上已有的作品。</li>
         <li><b>在中间写字</b>：左边选要写的章节或档案，中间直接写。停笔两秒会自动保存，按 ⌘S（Windows 是 Ctrl+S）也能马上保存。左边的目录栏、右边的写作助手都能用右上角的小图标收起或展开；档案页空间够时左边会出现「本文目录」，点一下跳到对应小节。</li>
-        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写本章 / 润色本章」→ 点「复制写作包」→ 打开你常用的 AI（豆包、Kimi、元宝、ChatGPT 都行）粘贴发送 → 把它的回复粘回右边 → 点「用上」。</li>
+        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写本章 / 润色本章」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿；满意后点「收下并回到书桌」，再点「用上」才会写进稿子。</li>
       </ol>
       <div class="help-note"><b>稿子在哪里？</b> 全部存在这台电脑的「我的书架」文件夹里，一篇篇都是普通文本，换电脑直接拷走就能接着写。</div>
       <div class="modal-actions help-actions">
@@ -1434,6 +2315,7 @@
     $('#helpBtn').addEventListener('click', showHelp);
     $('#assistantBtn').addEventListener('click', toggleAssistant);
     $('#asstClose').addEventListener('click', closeAssistant);
+    $('#aiConfigBtn').addEventListener('click', () => showAiConfig());
     $('#menuBtn').addEventListener('click', () => {
       if (window.innerWidth <= 860) { toggleMobileSidebar(); return; }
       setSidebarOpen(!state.sidebarOpen);
@@ -1491,11 +2373,11 @@
     });
     rich.addEventListener('keydown', onRichKeydown);
     rich.addEventListener('paste', (e) => {
-      // 只接收纯文字，避免把外面的花哨格式带进来
+      // 只接收纯文字，避免把外面的花哨格式带进来；其中 Markdown 会先转成排版 HTML。
       const text = (e.clipboardData || window.clipboardData) ? (e.clipboardData || window.clipboardData).getData('text/plain') : null;
       if (text == null) return;
       e.preventDefault();
-      document.execCommand('insertText', false, text);
+      insertRichText(text);
       richInput();
     });
     const tb = $('#richToolbar');
@@ -1512,9 +2394,12 @@
     $('#peekPackBtn').addEventListener('click', onPeekPack);
     $('#applyBtn').addEventListener('click', onApplyReply);
     $('#runAiBtn').addEventListener('click', onRunLocalAI);
+    $('#openAiConfigBtn').addEventListener('click', () => {
+      const hasCli = aiProviders().some(p => p.kind === 'cli');
+      showAiConfig(hasCli ? 'local' : 'api');
+    });
     $('#aiEngineSelect').addEventListener('change', (e) => {
-      state.aiEngine = e.target.value;
-      try { localStorage.setItem('mn-ai-engine', state.aiEngine); } catch (err) { /* 忽略 */ }
+      rememberAiEngine(e.target.value);
       updateLocalAiHint();
     });
 
@@ -1560,7 +2445,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

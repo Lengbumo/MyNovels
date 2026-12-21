@@ -204,6 +204,31 @@ class WritingPackTests(CoreTestBase):
         self.assertIn("写作规则", labels)
         self.assertNotIn("```", text)
 
+    def test_outline_target_does_not_skip_blank_placeholder_chapter(self):
+        # 第 1 章已有正文，第 2 章只是「新章节」占位（无正文）。
+        # 下一章细纲应落在第 2 章，而不是误跳到第 3 章。
+        core.create_chapter("测试之书", "")
+        pack = core.build_writing_pack("测试之书", "outline")
+        self.assertIn("策划「第 2 章」的细纲", pack["pack"])
+        self.assertNotIn("策划「第 3 章」的细纲", pack["pack"])
+        bdir = core.get_book_path("测试之书", "")
+        target, prev = core._next_outline_target(core._list_chapters(bdir), core._book_summary(bdir))
+        self.assertEqual(target, 2)
+        self.assertEqual(prev["num"], 1)
+
+    def test_outline_target_skips_written_chapter_and_uses_latest_written_prev(self):
+        # 第 2 章写正文后，目标才跳到第 3 章；若第 3 章也是空白占位，应停在第 3 章。
+        chapter2 = core.create_chapter("测试之书", "第二站")
+        chapter2_raw = chapter2["prefix"] + chapter2["heading"] + "\n\n" + "第二段正文。" * 5
+        core.write_doc("测试之书", chapter2["path"], chapter2_raw, base_version=chapter2["version"])
+        core.create_chapter("测试之书", "")
+        bdir = core.get_book_path("测试之书", "")
+        target, prev = core._next_outline_target(core._list_chapters(bdir), core._book_summary(bdir))
+        self.assertEqual(target, 3)
+        self.assertEqual(prev["num"], 2)
+        pack = core.build_writing_pack("测试之书", "outline")
+        self.assertIn("策划「第 3 章」的细纲", pack["pack"])
+
     def test_continue_pack_contains_current_body_and_instructions(self):
         pack = core.build_writing_pack("测试之书", "continue", path=self.ch["path"], extra="让男主发现门锁是新的")
         self.assertIn("雨下了一整夜", pack["pack"])

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import app as appmod  # noqa: E402
 import core  # noqa: E402
+import ai_config  # noqa: E402
 
 
 class ApiTests(unittest.TestCase):
@@ -25,6 +26,8 @@ class ApiTests(unittest.TestCase):
         core.TRASH_DIR = base / "回收站"
         core.BACKUP_DIR = base / ".历史备份"
         core.ensure_dirs()
+        self._ai_orig = appmod.ai_config.CONFIG_PATH
+        appmod.ai_config.CONFIG_PATH = base / "ai-config.json"
         self.server = appmod.ThreadingHTTPServer(("127.0.0.1", 0), appmod.Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -35,6 +38,7 @@ class ApiTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=2)
         core.LIB_DIR, core.TRASH_DIR, core.BACKUP_DIR = self._orig
+        appmod.ai_config.CONFIG_PATH = self._ai_orig
         self._tmp.cleanup()
 
     # ---------- helpers ----------
@@ -52,6 +56,24 @@ class ApiTests(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=10) as resp:
                 content = resp.read()
                 return resp.status, (content.decode("utf-8") if raw else json.loads(content.decode("utf-8")))
+        except urllib.error.HTTPError as exc:
+            content = exc.read().decode("utf-8", errors="replace")
+            try:
+                return exc.code, json.loads(content)
+            except Exception:
+                return exc.code, content
+
+    def stream_request(self, path, body):
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            self.url(path), data=data, method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                raw = resp.read().decode("utf-8")
+                events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                return resp.status, events
         except urllib.error.HTTPError as exc:
             content = exc.read().decode("utf-8", errors="replace")
             try:
@@ -87,6 +109,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data["books"], [])
         self.assertIn("engines", data["ai"])
         self.assertEqual([e["id"] for e in data["ai"]["engines"]], ["codex", "claude", "gemini", "opencode"])
+        self.assertIn("api", data["ai"])
+        self.assertFalse(data["ai"]["api"]["configured"])
+        self.assertNotIn("api_key", json.dumps(data["ai"]))
         name = self.make_book()
         code, data = self.request("GET", "/api/bootstrap")
         self.assertEqual([b["name"] for b in data["books"]], [name])
@@ -177,60 +202,239 @@ class ApiTests(unittest.TestCase):
 
     AI_FAKE = {
         "engines": [
-            {"id": "codex", "label": "Codex", "available": True},
-            {"id": "claude", "label": "Claude Code", "available": True},
-            {"id": "gemini", "label": "Gemini CLI", "available": False},
-            {"id": "opencode", "label": "OpenCode", "available": False},
+            {"id": "codex", "label": "Codex", "available": True, "path": "/x/codex"},
+            {"id": "claude", "label": "Claude Code", "available": True, "path": "/x/claude"},
+            {"id": "gemini", "label": "Gemini CLI", "available": False, "path": ""},
+            {"id": "opencode", "label": "OpenCode", "available": False, "path": ""},
         ],
         "default": "codex",
     }
 
-    def test_ai_endpoint_assembles_pack_and_returns_reply(self):
+    def test_ai_stream_assembles_pack_and_emits_events(self):
         from unittest.mock import patch
         name = self.make_book()
         q = urllib.parse.quote(name)
+        calls = {}
+
+        def fake_stream(engine, prompt, cwd, on_event, timeout=600, cancel=None):
+            calls.update(engine=engine, prompt=prompt, cwd=cwd)
+            on_event({"type": "thinking", "delta": "先看伏笔"})
+            on_event({"type": "output", "delta": "AI 的回复"})
+            return {"text": "AI 的回复", "thinking": "先看伏笔", "usage": {"reasoning_output_tokens": 4}}
+
         with patch.object(appmod.engines, "status", return_value=self.AI_FAKE), \
-             patch.object(appmod.engines, "run_engine", return_value="AI 的回复") as mocked:
-            code, data = self.request("POST", f"/api/books/{q}/ai", {"kind": "outline", "path": None, "extra": "节奏轻一点", "engine": "codex"})
-        self.assertEqual(code, 200, data)
-        self.assertEqual(data["text"], "AI 的回复")
-        self.assertEqual(data["engine"], "codex")
+             patch.object(appmod.engines, "stream_engine", side_effect=fake_stream) as mocked:
+            code, events = self.stream_request(
+                f"/api/books/{q}/ai/stream",
+                {"kind": "outline", "path": None, "extra": "节奏轻一点", "engine": "codex"},
+            )
+        self.assertEqual(code, 200, events)
         self.assertEqual(mocked.call_args[0][0], "codex")
-        prompt = mocked.call_args[0][1]
-        self.assertIn("节奏轻一点", prompt)
-        self.assertIn("总纲与世界观", prompt)
+        self.assertEqual([e["type"] for e in events[:4]], ["start", "thinking", "output", "done"])
+        self.assertEqual(events[3]["text"], "AI 的回复")
+        self.assertEqual(events[3]["thinking"], "先看伏笔")
+        self.assertEqual(events[3]["usage"]["reasoning_output_tokens"], 4)
+        self.assertEqual(calls["engine"], "codex")
+        self.assertIn("节奏轻一点", calls["prompt"])
+        self.assertIn("总纲与世界观", calls["prompt"])
+        self.assertEqual(Path(calls["cwd"]).name, name)
 
-    def test_ai_endpoint_honours_selected_engine(self):
+    def test_ai_stream_honours_selected_engine(self):
         from unittest.mock import patch
         name = self.make_book()
         q = urllib.parse.quote(name)
-        with patch.object(appmod.engines, "status", return_value=self.AI_FAKE), \
-             patch.object(appmod.engines, "run_engine", return_value="Claude 的回复") as mocked:
-            code, data = self.request("POST", f"/api/books/{q}/ai", {"kind": "outline", "path": None, "engine": "claude"})
-        self.assertEqual(code, 200, data)
-        self.assertEqual(data["engine"], "claude")
-        self.assertEqual(data["engine_label"], "Claude Code")
-        self.assertEqual(mocked.call_args[0][0], "claude")
-        self.assertEqual(data["text"], "Claude 的回复")
 
-    def test_ai_endpoint_rejects_unavailable_engine(self):
+        def fake_stream(engine, prompt, cwd, on_event, timeout=600, cancel=None):
+            on_event({"type": "output", "delta": "Claude 的回复"})
+            return {"text": "Claude 的回复", "thinking": "", "usage": {}}
+
+        with patch.object(appmod.engines, "status", return_value=self.AI_FAKE), \
+             patch.object(appmod.engines, "stream_engine", side_effect=fake_stream) as mocked:
+            code, events = self.stream_request(
+                f"/api/books/{q}/ai/stream",
+                {"kind": "outline", "path": None, "engine": "claude"},
+            )
+        self.assertEqual(code, 200, events)
+        self.assertEqual(events[0]["engine"], "claude")
+        self.assertEqual(events[0]["engine_label"], "Claude Code")
+        self.assertEqual(events[-1]["text"], "Claude 的回复")
+        self.assertEqual(mocked.call_args[0][0], "claude")
+
+    def test_ai_stream_rejects_unavailable_engine(self):
         from unittest.mock import patch
         name = self.make_book()
         q = urllib.parse.quote(name)
         with patch.object(appmod.engines, "status", return_value=self.AI_FAKE):
-            code, data = self.request("POST", f"/api/books/{q}/ai", {"kind": "outline", "path": None, "engine": "gemini"})
+            code, data = self.request(
+                "POST", f"/api/books/{q}/ai/stream",
+                {"kind": "outline", "path": None, "engine": "gemini"},
+            )
         self.assertEqual(code, 400)
         self.assertIn("Gemini CLI", data["error"])
 
-    def test_ai_endpoint_without_any_engine_returns_friendly_400(self):
+    def test_ai_stream_without_any_engine_returns_friendly_400(self):
         from unittest.mock import patch
         name = self.make_book()
         q = urllib.parse.quote(name)
         fake = {"engines": [{"id": "codex", "label": "Codex", "available": False}], "default": None}
         with patch.object(appmod.engines, "status", return_value=fake):
-            code, data = self.request("POST", f"/api/books/{q}/ai", {"kind": "outline", "path": None})
+            code, data = self.request("POST", f"/api/books/{q}/ai/stream", {"kind": "outline", "path": None})
         self.assertEqual(code, 400)
         self.assertIn("复制写作包", data["error"])
+        self.assertIn("AI 设置", data["error"])
+
+    def test_ai_stream_uses_custom_api_when_configured(self):
+        from unittest.mock import patch
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+        code, saved = self.request("PUT", "/api/ai/config", {
+            "base_url": "https://api.example.com/v1/",
+            "model": "demo-model",
+            "api_key": "sk-test-123",
+            "default_engine": "api",
+        })
+        self.assertEqual(code, 200, saved)
+        fake_no_cli = {"engines": [{"id": "codex", "label": "Codex", "available": False}], "default": None}
+        captured = {}
+
+        def fake_api(target, prompt, on_event, timeout=600, cancel=None):
+            captured.update(target=target, prompt=prompt)
+            on_event({"type": "thinking", "delta": "API 思考"})
+            on_event({"type": "output", "delta": "API 正文"})
+            return {"text": "API 正文", "thinking": "API 思考", "usage": {}}
+
+        with patch.object(appmod.engines, "status", return_value=fake_no_cli), \
+             patch.object(appmod.api_ai, "stream_chat", side_effect=fake_api):
+            code, events = self.stream_request(
+                f"/api/books/{q}/ai/stream",
+                {"kind": "outline", "path": None},
+            )
+        self.assertEqual(code, 200, events)
+        self.assertEqual(events[0]["engine"], "api")
+        self.assertIn("demo-model", events[0]["engine_label"])
+        self.assertEqual(events[-1]["text"], "API 正文")
+        self.assertEqual(captured["target"]["api_key"], "sk-test-123")
+        self.assertEqual(captured["target"]["base_url"], "https://api.example.com/v1")
+        self.assertIn("总纲与世界观", captured["prompt"])
+
+    def test_ai_config_set_default_engine_only(self):
+        from unittest.mock import patch
+        with patch.object(appmod.engines, "status", return_value=self.AI_FAKE):
+            code, data = self.request("PUT", "/api/ai/config", {"default_engine": "claude"})
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data["selected"], "claude")
+        self.assertEqual(data["default"], "claude")
+
+    def test_ai_stream_cancel_sets_server_cancel_event(self):
+        from unittest.mock import patch
+        started = threading.Event()
+        cancelled = threading.Event()
+        result = []
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+
+        def fake_stream(engine, prompt, cwd, on_event, timeout=600, cancel=None):
+            started.set()
+            for _ in range(60):
+                if cancel is not None and cancel.is_set():
+                    cancelled.set()
+                    return {"text": "", "thinking": "", "usage": {}}
+                threading.Event().wait(0.05)
+            return {"text": "too late", "thinking": "", "usage": {}}
+
+        with patch.object(appmod.engines, "status", return_value=self.AI_FAKE), \
+             patch.object(appmod.engines, "stream_engine", side_effect=fake_stream):
+            t = threading.Thread(target=lambda: result.append(self.stream_request(
+                f"/api/books/{q}/ai/stream",
+                {"kind": "outline", "path": None, "engine": "codex", "run_id": "run-cancel-1"},
+            )))
+            t.start()
+            self.assertTrue(started.wait(2), "流式任务没有启动")
+            code, data = self.request("POST", "/api/ai/cancel", {"run_id": "run-cancel-1"})
+            t.join(timeout=5)
+        self.assertEqual(code, 200, data)
+        self.assertTrue(data["cancelled"])
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(t.is_alive())
+        self.assertEqual(result[0][0], 200)
+        self.assertNotIn("done", [e["type"] for e in result[0][1]])
+
+    def test_ai_config_save_get_and_no_key_leak(self):
+        code, data = self.request("PUT", "/api/ai/config", {
+            "base_url": " https://api.example.com/v1/ ",
+            "model": " demo-model ",
+            "api_key": " sk-top-secret ",
+            "default_engine": "api",
+        })
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data["api"]["base_url"], "https://api.example.com/v1")
+        self.assertEqual(data["api"]["model"], "demo-model")
+        self.assertTrue(data["api"]["configured"])
+        self.assertTrue(data["api"]["has_key"])
+        self.assertEqual(data["selected"], "api")
+        self.assertNotIn("sk-top-secret", json.dumps(data))
+        self.assertNotIn("api_key", data["api"])
+
+        code, got = self.request("GET", "/api/ai/config")
+        self.assertEqual(code, 200, got)
+        self.assertEqual(got["selected"], "api")
+        self.assertNotIn("sk-top-secret", json.dumps(got))
+        saved = ai_config.load_config()
+        self.assertEqual(saved["api"]["api_key"], "sk-top-secret")
+        self.assertEqual(saved["default_engine"], "api")
+
+    def test_ai_config_blank_key_keeps_saved_and_delete_clears(self):
+        code, _ = self.request("PUT", "/api/ai/config", {
+            "base_url": "https://api.example.com/v1",
+            "model": "m1",
+            "api_key": "sk-keep",
+            "default_engine": "api",
+        })
+        self.assertEqual(code, 200)
+        code, data = self.request("PUT", "/api/ai/config", {
+            "base_url": "https://api.example.com/v1",
+            "model": "m2",
+            "api_key": "",
+        })
+        self.assertEqual(code, 200, data)
+        self.assertTrue(data["api"]["has_key"])
+        self.assertEqual(ai_config.load_config()["api"]["api_key"], "sk-keep")
+        code, data = self.request("DELETE", "/api/ai/config")
+        self.assertEqual(code, 200, data)
+        self.assertFalse(data["api"]["configured"])
+        self.assertNotEqual(data.get("selected"), "api")
+
+    def test_ai_config_rejects_bad_url(self):
+        code, data = self.request("PUT", "/api/ai/config", {
+            "base_url": "file:///etc/passwd",
+            "model": "m",
+            "api_key": "k",
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("http://", data["error"])
+
+    def test_ai_test_endpoint_uses_saved_key_when_blank(self):
+        from unittest.mock import patch
+        self.request("PUT", "/api/ai/config", {
+            "base_url": "https://api.example.com/v1",
+            "model": "m1",
+            "api_key": "sk-saved",
+        })
+        seen = {}
+
+        def fake_test(target, timeout=30):
+            seen.update(target)
+            return {"ok": True, "model": target["model"], "latency_ms": 12, "message": "连接成功"}
+
+        with patch.object(appmod.api_ai, "test_connection", side_effect=fake_test):
+            code, data = self.request("POST", "/api/ai/test", {
+                "base_url": "https://api.example.com/v1",
+                "model": "m1",
+                "api_key": "",
+            })
+        self.assertEqual(code, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(seen["api_key"], "sk-saved")
 
     def test_probe_finds_running_server_without_proxy(self):
         info = appmod.probe(self.port)

@@ -21,6 +21,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19 7.5"/></symbol>
   <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.4 9.4a2.7 2.7 0 1 1 4 2.4c-1 .5-1.4 1.1-1.4 2.2"/><circle cx="12" cy="17.2" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><circle cx="15.2" cy="7" r="2.1"/><circle cx="8.8" cy="17" r="2.1"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5l1.7 5.3 5.3 1.7-5.3 1.7L12 17.5l-1.7-5.3L5 10.5l5.3-1.7z"/><path d="M18.5 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5l-7 7 7 7"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
@@ -44,6 +45,7 @@
     <span class="save-state" id="saveState" hidden></span>
     <button class="icon-btn" id="menuBtn" title="收起左侧目录栏" hidden><svg class="icon"><use href="#i-sidebar"/></svg></button>
     <button class="icon-btn" id="assistantBtn" title="写作助手" hidden><svg class="icon"><use href="#i-spark"/></svg></button>
+    <button class="icon-btn" id="aiConfigBtn" title="AI 设置" aria-label="AI 设置"><svg class="icon"><use href="#i-sliders"/></svg></button>
     <button class="icon-btn" id="themeBtn" title="换一种纸色"><svg class="icon"><use href="#i-theme"/></svg></button>
     <button class="icon-btn" id="helpBtn" title="使用说明"><svg class="icon"><use href="#i-help"/></svg></button>
   </div>
@@ -151,9 +153,13 @@
 
       <div class="asst-or"><span>或者</span></div>
       <div class="local-ai" id="localAI">
+        <div class="local-ai-head">
+          <span class="local-ai-title">直接写作</span>
+          <button type="button" class="link-btn local-ai-config" id="openAiConfigBtn">AI 设置</button>
+        </div>
         <div class="ai-run-row">
-          <select id="aiEngineSelect" class="ai-engine-select" aria-label="选择本机 AI 引擎" title="选择用哪个本机 AI"></select>
-          <button type="button" class="btn btn-soft ai-run-btn" id="runAiBtn"><svg class="icon"><use href="#i-spark"/></svg><span id="runAiText">让本机 AI 直接写</span></button>
+          <select id="aiEngineSelect" class="ai-engine-select" aria-label="选择 AI 来源" title="选择用哪个 AI 来写"></select>
+          <button type="button" class="btn btn-soft ai-run-btn" id="runAiBtn"><svg class="icon"><use href="#i-spark"/></svg><span id="runAiText">让 AI 直接写</span></button>
         </div>
         <p class="hint" id="localAiHint">用本机已登录的 AI 命令行直接写（约几十秒，会消耗额度），结果同样先放进上面的框里。</p>
       </div>

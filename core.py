@@ -542,12 +542,20 @@ def write_doc(book, rel, text, base_version=None):
 # --------------------------------------------------------------------------
 
 def _next_outline_target(chapters, meta):
-    """出细纲的目标章：接着当前进度往后找，跳过已经存在的章节。"""
+    """出细纲的目标章：从当前进度往后找，只跳过已经写了正文或已定稿的章节。
+
+    空白占位章节（只有 frontmatter/标题、words == 0）仍是待写章节，
+    应当作为细纲目标，而不是被误跳过。
+    """
     target = _int(meta.get("next_chapter"), 1) or 1
-    existing = {c["num"] for c in chapters if c.get("num")}
-    while target in existing:
+
+    def has_content(ch):
+        return bool(ch.get("num")) and (ch.get("words", 0) > 0 or ch.get("status") == "定稿")
+
+    written = {c["num"] for c in chapters if has_content(c)}
+    while target in written:
         target += 1
-    prev = [c for c in chapters if c.get("num") and c["num"] < target]
+    prev = [c for c in chapters if has_content(c) and c["num"] < target]
     return target, (prev[-1] if prev else None)
 
 

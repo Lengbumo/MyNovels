@@ -27,6 +27,8 @@ STATIC_DIR = BASE_DIR / "static"
 sys.path.insert(0, str(BASE_DIR))
 import core  # noqa: E402
 import engines  # noqa: E402
+import ai_config  # noqa: E402
+import api_ai  # noqa: E402
 
 APP_ID = "mynovels"
 APP_VERSION = "0.1.0"
@@ -47,8 +49,48 @@ MIME = {
 # 本机 AI（可选）：Codex / Claude Code / Gemini CLI / OpenCode，适配细节见 engines.py
 # --------------------------------------------------------------------------
 
+_AI_RUNS = {}
+_AI_RUNS_LOCK = threading.Lock()
+
+
+def _register_ai_run(run_id, cancel):
+    if not run_id:
+        return
+    with _AI_RUNS_LOCK:
+        _AI_RUNS[run_id] = cancel
+
+
+def _unregister_ai_run(run_id):
+    if not run_id:
+        return
+    with _AI_RUNS_LOCK:
+        _AI_RUNS.pop(run_id, None)
+
+
+def _cancel_ai_run(run_id):
+    if not run_id:
+        return False
+    with _AI_RUNS_LOCK:
+        ev = _AI_RUNS.get(run_id)
+    if ev is None:
+        return False
+    ev.set()
+    return True
+
+
 def ai_status():
-    return engines.status()
+    """返回本机 CLI 探测结果 + 自定义 API 的公开配置（绝不返回 API Key）。"""
+    st = engines.status() or {}
+    engine_list = st.get("engines") or []
+    cfg = ai_config.load_config()
+    api = ai_config.public_api(cfg.get("api"))
+    available = {e.get("id") for e in engine_list if e.get("available")}
+    saved = cfg.get("default_engine")
+    selected = saved if (saved == "api" and api["configured"]) or (saved in available) else None
+    default = selected or st.get("default")
+    if not default and api["configured"]:
+        default = "api"
+    return {"engines": engine_list, "default": default, "selected": selected, "api": api}
 
 
 # --------------------------------------------------------------------------
@@ -98,6 +140,43 @@ class Handler(BaseHTTPRequestHandler):
 
     def _error(self, code, message):
         self._json({"error": message}, code)
+
+    def _start_stream(self):
+        """开始 NDJSON 流式响应（HTTP/1.1 chunked）。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        self._stream_alive = True
+
+    def _stream_event(self, obj):
+        if not getattr(self, "_stream_alive", False):
+            return False
+        chunk = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        frame = ("%X\r\n" % len(chunk)).encode("ascii") + chunk + b"\r\n"
+        try:
+            self.wfile.write(frame)
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self._stream_alive = False
+            return False
+
+    def _end_stream(self):
+        if not getattr(self, "_stream_alive", False):
+            return
+        try:
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        self._stream_alive = False
 
     def _read_json(self):
         try:
@@ -154,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(409, str(exc))
         except core.NotFound as exc:
             return self._error(404, str(exc))
-        except core.UserError as exc:
+        except (core.UserError, ai_config.ConfigError, api_ai.ApiEngineError, engines.EngineError) as exc:
             return self._error(400, str(exc))
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write("内部错误：%r\n" % (exc,))
@@ -197,6 +276,40 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
 
+        if len(parts) == 3 and parts[1] == "ai" and parts[2] == "config":
+            if method == "GET":
+                return self._json(ai_status())
+            if method == "PUT":
+                data = self._read_json()
+                if any(k in data for k in ("base_url", "model", "api_key", "clear_key")):
+                    cfg = ai_config.save_api_config(
+                        data.get("base_url", ""),
+                        data.get("model", ""),
+                        data.get("api_key"),
+                        clear_key=bool(data.get("clear_key")),
+                    )
+                else:
+                    cfg = ai_config.load_config()
+                if "default_engine" in data:
+                    cfg = ai_config.set_default_engine(data.get("default_engine"), cfg)
+                return self._json(ai_status())
+            if method == "DELETE":
+                ai_config.clear_api_config()
+                return self._json(ai_status())
+        if len(parts) == 3 and parts[1] == "ai" and parts[2] == "cancel" and method == "POST":
+            data = self._read_json()
+            rid = str(data.get("run_id") or "").strip()[:100]
+            return self._json({"ok": True, "cancelled": _cancel_ai_run(rid)})
+        if len(parts) == 3 and parts[1] == "ai" and parts[2] == "test" and method == "POST":
+            data = self._read_json()
+            target = ai_config.build_api_target(
+                data.get("base_url", ""),
+                data.get("model", ""),
+                data.get("api_key"),
+                clear_key=bool(data.get("clear_key")),
+            )
+            return self._json(api_ai.test_connection(target))
+
         if len(parts) >= 3 and parts[1] == "books":
             name = parts[2]
             rest = parts[3:]
@@ -229,25 +342,79 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 result = core.apply_generation(name, data.get("kind", "outline"), data.get("path"), data.get("text", ""))
                 return self._json({"result": result, "book": core.get_book(name)})
-            if rest == ["ai"] and method == "POST":
-                data = self._read_json()
-                kind = data.get("kind", "outline")
-                info = engines.status()
-                available = [e["id"] for e in info["engines"] if e["available"]]
-                if not available:
-                    raise core.UserError("本机没有检测到可用的 AI 命令行（Codex / Claude Code / Gemini CLI / OpenCode）。请改用「复制写作包」。")
-                engine = (data.get("engine") or "").strip() or info.get("default") or available[0]
-                if engine not in engines.ENGINE_LABELS:
-                    raise core.UserError("不认识的本机 AI 引擎：" + engine)
-                if engine not in available:
-                    raise core.UserError("本机没有检测到 " + engines.label_of(engine) + " 命令行，请换一个引擎或改用「复制写作包」。")
-                pack = core.build_writing_pack(name, kind, data.get("path"), data.get("extra", ""))
-                try:
-                    text = engines.run_engine(engine, pack["pack"], core.get_book_path(name, ""))
-                except engines.EngineError as exc:
-                    raise core.UserError(str(exc))
-                return self._json({"text": text, "kind": kind, "engine": engine, "engine_label": engines.label_of(engine)})
+            if rest == ["ai", "stream"] and method == "POST":
+                return self._stream_ai(name, self._read_json())
         return self._error(404, "没有这个接口")
+
+    def _stream_ai(self, name, data):
+        """校验来源并启动流式写作；验证错误仍按普通 400 JSON 返回。"""
+        kind = data.get("kind", "outline")
+        info = ai_status()
+        api_info = info.get("api") or {}
+        available = [e["id"] for e in info.get("engines", []) if e.get("available")]
+        engine = (data.get("engine") or "").strip() or info.get("selected") or info.get("default") or ""
+        if engine == "api":
+            if not api_info.get("configured"):
+                raise core.UserError("自定义 API 还没有配置好，请先点「AI 设置」填写地址和模型。")
+            engine_label = "自定义 API · " + (api_info.get("model") or "已配置")
+        else:
+            if not available and not api_info.get("configured"):
+                raise core.UserError("本机没有检测到可用的 AI 命令行，也没有配置自定义 API。请点「AI 设置」或改用「复制写作包」。")
+            if not engine:
+                engine = info.get("default") or (available[0] if available else "")
+            if engine == "api":
+                engine_label = "自定义 API · " + (api_info.get("model") or "已配置")
+            else:
+                if engine not in engines.ENGINE_LABELS:
+                    raise core.UserError("不认识的本机 AI 引擎：" + str(engine))
+                if engine not in available:
+                    raise core.UserError("本机没有检测到 " + engines.label_of(engine) + " 命令行，请换一个引擎、配置自定义 API，或改用「复制写作包」。")
+                engine_label = engines.label_of(engine)
+
+        pack = core.build_writing_pack(name, kind, data.get("path"), data.get("extra", ""))
+        run_id = str(data.get("run_id") or "").strip()[:100]
+        self._start_stream()
+        cancel = threading.Event()
+        _register_ai_run(run_id, cancel)
+        started = time.monotonic()
+
+        def on_event(ev):
+            if not self._stream_event(ev):
+                cancel.set()
+
+        if not self._stream_event({
+            "type": "start", "kind": kind, "engine": engine, "engine_label": engine_label,
+            "sources": [s.get("label") for s in pack.get("sources", [])],
+        }):
+            cancel.set()
+        try:
+            if engine == "api":
+                target = ai_config.get_api_target()
+                result = api_ai.stream_chat(target, pack["pack"], on_event, timeout=engines.AI_TIMEOUT, cancel=cancel)
+            else:
+                cwd = str(core.get_book_path(name, ""))
+                result = engines.stream_engine(engine, pack["pack"], cwd, on_event, cancel=cancel)
+            if not cancel.is_set():
+                self._stream_event({
+                    "type": "done",
+                    "kind": kind,
+                    "engine": engine,
+                    "engine_label": engine_label,
+                    "text": result.get("text", ""),
+                    "thinking": result.get("thinking", ""),
+                    "usage": result.get("usage") or {},
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                })
+        except (engines.EngineError, api_ai.ApiEngineError, ai_config.ConfigError, core.UserError) as exc:
+            if not cancel.is_set():
+                self._stream_event({"type": "error", "message": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write("AI 流式生成错误：%r\n" % (exc,))
+            if not cancel.is_set():
+                self._stream_event({"type": "error", "message": "AI 生成时出了点问题，请再试一次。"})
+        finally:
+            _unregister_ai_run(run_id)
+            self._end_stream()
 
 
 # --------------------------------------------------------------------------
