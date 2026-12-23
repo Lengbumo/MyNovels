@@ -93,10 +93,10 @@ class ApiTests(unittest.TestCase):
     def test_static_pages_served(self):
         code, html = self.request("GET", "/", raw=True)
         self.assertEqual(code, 200)
-        self.assertIn("我的写作台", html)
+        self.assertIn("墨案", html)
         code, js = self.request("GET", "/static/app.js", raw=True)
         self.assertEqual(code, 200)
-        self.assertIn("我的写作台", js)
+        self.assertIn("墨案", js)
         code, css = self.request("GET", "/static/styles.css", raw=True)
         self.assertEqual(code, 200)
         self.assertIn("--paper", css)

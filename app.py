@@ -35,6 +35,8 @@ import sample  # noqa: E402
 import writing_control  # noqa: E402
 
 APP_ID = "mynovels"
+APP_NAME = "墨案"
+APP_SUBTITLE = "本地 AI 长篇写作台"
 APP_VERSION = "0.1.0"
 MAX_BODY = 4 * 1024 * 1024
 MAX_UPLOAD = 300 * 1024 * 1024
@@ -385,7 +387,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
         # parts[0] == "api"
         if len(parts) == 2 and parts[1] == "health" and method == "GET":
-            return self._json({"ok": True, "app": APP_ID, "version": APP_VERSION})
+            return self._json({"ok": True, "app": APP_ID, "name": APP_NAME, "subtitle": APP_SUBTITLE, "version": APP_VERSION})
         if len(parts) == 2 and parts[1] == "bootstrap" and method == "GET":
             books = core.list_books()
             return self._json({"books": books, "ai": ai_status(), "version": APP_VERSION, "first_run": not books})

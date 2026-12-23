@@ -1,5 +1,5 @@
 /* =====================================================================
-   我的写作台 · 前端逻辑（原生 JavaScript，无任何外部依赖）
+   墨案 · 本地 AI 长篇写作台 · 前端逻辑（原生 JavaScript，无任何外部依赖）
    ===================================================================== */
 (() => {
   'use strict';
@@ -35,7 +35,7 @@
     try {
       res = await fetch(path, init);
     } catch (e) {
-      const err = new Error('连不上本地服务了，请确认「我的写作台」还开着，然后刷新页面。');
+      const err = new Error('连不上本地服务了，请确认「墨案」还开着，然后刷新页面。');
       err.status = 0; throw err;
     }
     let data = null;
@@ -187,7 +187,7 @@
     $('#menuBtn').hidden = true;
     const sbtn = $('#searchBtn');
     if (sbtn) sbtn.hidden = true;
-    document.title = '我的写作台';
+    document.title = '墨案 · 本地 AI 长篇写作台';
     closeMobileSidebar();
 
     let html = '';
@@ -234,7 +234,7 @@
   // ------------------------------------------------------------------
   function renderWorkspaceShell() {
     const b = state.book;
-    document.title = `《${b.title}》 · 我的写作台`;
+    document.title = `《${b.title}》 · 墨案`;
     $('#sideTitle').textContent = b.title;
     $('#sideGenre').textContent = b.genre;
     renderNav();
@@ -3765,7 +3765,7 @@
   function showOnboarding() {
     try { localStorage.setItem('mn-onboarded', '1'); } catch (e) {}
     openModal(`<div class="onboard">
-      <p class="eyebrow">欢迎使用我的写作台</p>
+      <p class="eyebrow">欢迎使用墨案 · 本地 AI 长篇写作台</p>
       <h2>三步把第一本书写起来</h2>
       <p class="modal-lede">这里是一个完全本地的小说写作台：稿子是普通 Markdown 文件，都在这台电脑里；AI 只是助手，任何改动都要你点头才会写进稿子，还能随时看历史版本。</p>
       <ol class="onboard-steps">
@@ -3852,7 +3852,7 @@
       root.querySelector('#diagnosticsBtn').addEventListener('click', showDiagnostics);
       root.querySelector('#shutdownBtn').addEventListener('click', () => {
         openModal(`<h2>要退出写作台了吗？</h2>
-          <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「我的写作台」就能接着写。</p>
+          <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「墨案」就能接着写。</p>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-close>再写会儿</button>
             <button type="button" class="btn btn-primary" id="shutdownConfirm">退出写作台</button>
@@ -3871,7 +3871,7 @@
     document.body.innerHTML = `<main class="shelf-view"><div class="shelf-inner" style="text-align:center;padding-top:20vh">
       <span class="brand-seal" style="margin:0 auto 20px;width:48px;height:48px;font-size:29px">墨</span>
       <h1 style="font-family:var(--font-serif);font-size:30px;margin-bottom:12px">写作台已经关好了</h1>
-      <p class="lede" style="margin:0 auto">稿子都好好地存在本地。下次双击「我的写作台」就能接着写。</p>
+      <p class="lede" style="margin:0 auto">稿子都好好地存在本地。下次双击「墨案」就能接着写。</p>
     </div></main>`;
   }
 
@@ -4059,7 +4059,7 @@
       if (last && state.books.some(b => b.name === last)) await openBook(last);
       else if (!state.books.length && onboarded !== '1') showOnboarding();
     } catch (e) {
-      $('#shelfGrid').innerHTML = `<div class="shelf-empty">没能连上本地服务：${esc(e.message)}<br>请确认你是双击「我的写作台」打开的，并且它还在运行。</div>`;
+      $('#shelfGrid').innerHTML = `<div class="shelf-empty">没能连上本地服务：${esc(e.message)}<br>请确认你是双击「墨案」打开的，并且它还在运行。</div>`;
     }
   }
 
