@@ -350,6 +350,7 @@
         <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="candidatesBtn" title="查看保存过的候选稿"><svg class="icon"><use href="#i-copy"/></svg><span class="long-label">候选稿</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="renameBtn"><svg class="icon"><use href="#i-pencil"/></svg><span class="long-label">改标题</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="exportBtn" title="导出成品或备份整库"><svg class="icon"><use href="#i-folder"/></svg><span class="long-label">导出</span></button>
         <button type="button" class="btn ${status === '定稿' ? 'btn-ghost' : 'btn-primary'} btn-sm" id="completeBtn" ${status === '定稿' ? 'disabled' : ''}><svg class="icon"><use href="#i-check"/></svg>${status === '定稿' ? '已定稿' : '完成本章'}</button>`;
     } else {
       const core = state.book.core.find(c => c.path === doc.path);
@@ -359,7 +360,8 @@
         <button type="button" class="btn btn-ghost btn-sm" id="planningBoardBtn" title="分卷、章节节拍与进度看板"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">卷章看板</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="archiveOverviewBtn" title="把档案里的表格整理成表单来改"><svg class="icon"><use href="#i-thread"/></svg><span class="long-label">档案总览</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="consistencyBtn" title="检查过期伏笔、状态落后和缺失摘要"><svg class="icon"><use href="#i-check"/></svg><span class="long-label">一致性检查</span></button>
-        <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>`;
+        <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="exportBtn" title="导出成品或备份整库"><svg class="icon"><use href="#i-folder"/></svg><span class="long-label">导出</span></button>`;
     }
   }
 
@@ -2752,6 +2754,143 @@
   }
 
   // ------------------------------------------------------------------
+  // 成品导出（M5）
+  // ------------------------------------------------------------------
+  async function showExportModal() {
+    if (!state.book) return;
+    const book = state.book;
+    const chapters = book.chapters || [];
+    if (!chapters.length) { toast('这本书还没有正文章节，先写一章再导出吧', { type: 'error' }); return; }
+    let planning = null;
+    try { planning = await api(`/api/books/${encodeURIComponent(book.name)}/planning`); } catch (e) { /* 忽略 */ }
+    const volumes = ((planning && planning.volumes) || []).filter(v => (v.chapters || []).length);
+    let format = 'txt';
+    let scope = 'whole';
+    const chosen = new Set(chapters.map(c => String(c.num)));
+
+    const formats = [
+      { id: 'txt', name: 'TXT 纯文本', desc: '体积小、随处能打开，适合导入其它写作软件' },
+      { id: 'md', name: 'Markdown', desc: '保留正文里的原始标记，适合继续编辑' },
+      { id: 'epub', name: 'EPUB 电子书', desc: '手机和阅读器可读，自带目录' },
+      { id: 'docx', name: 'Word 文档 (.docx)', desc: '零依赖自建，可直接拿去排版或打印' },
+      { id: 'html', name: '打印 / 存为 PDF', desc: '打开排版页后，在浏览器里「打印 → 存储为 PDF」' },
+    ];
+    const formatHtml = formats.map(f => `
+      <button type="button" class="export-fmt ${f.id === format ? 'on' : ''}" data-fmt="${f.id}">
+        <b>${esc(f.name)}</b><span>${esc(f.desc)}</span>
+      </button>`).join('');
+    const volOptions = volumes.map((v, i) => `<option value="${i + 1}">${esc(v.label)}${v.title ? ' · ' + esc(v.title) : ''}（${(v.chapters || []).length} 章）</option>`).join('');
+    const chapterList = chapters.map(c => `
+      <label class="export-ch"><input type="checkbox" value="${c.num}" checked>
+        <span class="export-ch-num">${pad2(c.num)}</span><span class="export-ch-title">${esc(c.title)}</span>
+        <span class="export-ch-words">${fmt(c.words)} 字</span></label>`).join('');
+
+    openModal(`<h2>导出成品</h2>
+      <p class="modal-lede">选格式和范围，导出的文件会直接下载到浏览器默认的下载文件夹；书稿本身不会改动。</p>
+      <div class="export-section">
+        <p class="export-label">1. 格式</p>
+        <div class="export-formats" id="exportFormats">${formatHtml}</div>
+      </div>
+      <div class="export-section">
+        <p class="export-label">2. 范围</p>
+        <div class="export-scopes" id="exportScopes">
+          <button type="button" class="export-scope on" data-scope="whole">整书（${chapters.length} 章）</button>
+          <button type="button" class="export-scope" data-scope="volume" ${volumes.length ? '' : 'disabled title="先在《卷章规划》里填分卷规划"'}>按分卷</button>
+          <button type="button" class="export-scope" data-scope="chapters">选章</button>
+        </div>
+        <div class="export-sub" id="exportVolumeRow" hidden>
+          <select id="exportVolume" class="export-select">${volOptions || '<option value="1">没有可用的分卷</option>'}</select>
+        </div>
+        <div class="export-sub" id="exportChaptersRow" hidden>
+          <div class="export-ch-tools">
+            <button type="button" class="link-btn" id="exportAllChapters">全选</button>
+            <button type="button" class="link-btn" id="exportNoneChapters">清空</button>
+            <span class="hint" id="exportChosenCount"></span>
+          </div>
+          <div class="export-ch-list" id="exportChapterList">${chapterList}</div>
+        </div>
+      </div>
+      <p class="export-summary" id="exportSummary"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-primary" id="exportGoBtn"><svg class="icon"><use href="#i-folder"/></svg>开始导出</button>
+      </div>`, (root) => {
+      const summary = root.querySelector('#exportSummary');
+      const volRow = root.querySelector('#exportVolumeRow');
+      const chRow = root.querySelector('#exportChaptersRow');
+      const chCount = root.querySelector('#exportChosenCount');
+      function refresh() {
+        const volEl = root.querySelector('#exportVolume');
+        const vol = volumes[Number(volEl.value) - 1];
+        let text = '';
+        if (scope === 'whole') text = `整书：${chapters.length} 章 · 约 ${fmt(book.total_words)} 字`;
+        else if (scope === 'volume') text = vol ? `${vol.label}${vol.title ? ' ' + vol.title : ''}：${(vol.chapters || []).length} 章` : '还没有可导出的分卷';
+        else text = `选章：已选 ${chosen.size} / ${chapters.length} 章`;
+        summary.textContent = text;
+        chCount.textContent = `已选 ${chosen.size} 章`;
+      }
+      root.querySelector('#exportFormats').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-fmt]');
+        if (!b) return;
+        format = b.dataset.fmt;
+        root.querySelectorAll('#exportFormats .export-fmt').forEach(x => x.classList.toggle('on', x === b));
+      });
+      root.querySelector('#exportScopes').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-scope]');
+        if (!b || b.disabled) return;
+        scope = b.dataset.scope;
+        root.querySelectorAll('#exportScopes .export-scope').forEach(x => x.classList.toggle('on', x === b));
+        volRow.hidden = scope !== 'volume';
+        chRow.hidden = scope !== 'chapters';
+        refresh();
+      });
+      root.querySelector('#exportVolume').addEventListener('change', refresh);
+      root.querySelector('#exportChapterList').addEventListener('change', (e) => {
+        const cb = e.target.closest('input[type=checkbox]');
+        if (!cb) return;
+        if (cb.checked) chosen.add(cb.value); else chosen.delete(cb.value);
+        refresh();
+      });
+      root.querySelector('#exportAllChapters').addEventListener('click', () => {
+        chapters.forEach(c => chosen.add(String(c.num)));
+        root.querySelectorAll('#exportChapterList input').forEach(cb => { cb.checked = true; });
+        refresh();
+      });
+      root.querySelector('#exportNoneChapters').addEventListener('click', () => {
+        chosen.clear();
+        root.querySelectorAll('#exportChapterList input').forEach(cb => { cb.checked = false; });
+        refresh();
+      });
+      root.querySelector('#exportGoBtn').addEventListener('click', () => {
+        const q = encodeURIComponent(book.name);
+        const p = new URLSearchParams();
+        p.set('format', format);
+        p.set('scope', scope);
+        if (scope === 'volume') p.set('volume', root.querySelector('#exportVolume').value);
+        if (scope === 'chapters') {
+          if (!chosen.size) { toast('请至少勾选一个章节', { type: 'error' }); return; }
+          const nums = chapters.filter(c => chosen.has(String(c.num))).map(c => c.num);
+          p.set('chapters', nums.join(','));
+        }
+        const url = `/api/books/${q}/export?${p.toString()}`;
+        if (format === 'html') {
+          const w = window.open(url, '_blank');
+          if (!w) { toast('浏览器拦截了新窗口，请允许弹出窗口后再试', { type: 'error' }); return; }
+          closeModal();
+          toast('已打开排版页，在浏览器里选「打印 → 存储为 PDF」即可');
+          return;
+        }
+        const a = document.createElement('a');
+        a.href = url; a.download = ''; a.style.display = 'none';
+        document.body.appendChild(a); a.click(); a.remove();
+        closeModal();
+        toast('已开始导出，请到浏览器的下载文件夹查看');
+      });
+      refresh();
+    }, { className: 'modal-card-export', focusFirst: false });
+  }
+
+  // ------------------------------------------------------------------
   // 卷章看板 / 候选稿 / 常用指令（M4）
   // ------------------------------------------------------------------
   async function showPlanningBoard() {
@@ -3060,6 +3199,7 @@
       else if (e.target.closest('#consistencyBtn')) showConsistency();
       else if (e.target.closest('#planningBoardBtn')) showPlanningBoard();
       else if (e.target.closest('#candidatesBtn')) showCandidates();
+      else if (e.target.closest('#exportBtn')) showExportModal();
     });
     $('#assistant').addEventListener('click', (e) => {
       const qb = e.target.closest('.quick-btn');

@@ -20,7 +20,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -29,6 +29,7 @@ import core  # noqa: E402
 import engines  # noqa: E402
 import ai_config  # noqa: E402
 import api_ai  # noqa: E402
+import exporter  # noqa: E402
 
 APP_ID = "mynovels"
 APP_VERSION = "0.1.0"
@@ -457,6 +458,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"doc": doc, "archive": core.archive_overview(name), "book": core.get_book(name)})
             if rest == ["consistency"] and method == "GET":
                 return self._json(core.consistency_report(name))
+            if rest == ["export"] and method == "GET":
+                fmt = (query.get("format") or ["txt"])[0]
+                scope = (query.get("scope") or ["whole"])[0]
+                volume = (query.get("volume") or [None])[0]
+                chapters = (query.get("chapters") or [None])[0]
+                auto_print = (query.get("print") or ["1"])[0] not in ("0", "false")
+                out = exporter.build_export(
+                    name, fmt=fmt, scope=scope, volume=volume, chapters=chapters, auto_print=auto_print,
+                )
+                fallback = re.sub(r'[^A-Za-z0-9._-]+', "_", out["filename"]) or "book"
+                extra = {
+                    "Content-Disposition": "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (
+                        fallback, quote(out["filename"]),
+                    )
+                }
+                return self._send(200, out["data"], out["content_type"], extra)
             if rest == ["history"] and method == "GET":
                 rel = (query.get("path") or [""])[0]
                 return self._json({"items": core.list_history(name, rel)})
