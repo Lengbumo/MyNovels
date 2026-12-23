@@ -3376,6 +3376,161 @@
   }
 
   // ------------------------------------------------------------------
+  // 从一句话灵感开始：灵感模式 → 策划模式 → 写入新书模板（M6）
+  // ------------------------------------------------------------------
+  async function streamIdeaRequest(body, onEvent) {
+    const res = await fetch('/api/idea/stream', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* 忽略 */ }
+      throw new Error((data && data.error) || `生成失败（${res.status}）`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder('utf-8');
+    let buf = '', final = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch (e) { continue; }
+        if (ev.type === 'error') throw new Error(ev.message || 'AI 生成失败');
+        if (ev.type === 'done') { final = ev; continue; }
+        if (onEvent) onEvent(ev);
+      }
+    }
+    return final;
+  }
+
+  function showIdeaModal() {
+    openModal(`<h2>从一句话灵感开始</h2>
+      <p class="modal-lede">写下一句想法：先让 AI 出「灵感方向」，满意后再展开成「策划案」，最后一键写进新书模板。没有可用 AI 时也可以复制写作包去网页 AI。</p>
+      <div class="idea-grid">
+        <div><label class="field-label" for="ideaTitle">书名（可留空，之后可改）</label><input id="ideaTitle" class="bk-note" maxlength="40" placeholder="例如：雾港来信"></div>
+        <div><label class="field-label" for="ideaGenre">题材</label><input id="ideaGenre" class="bk-note" maxlength="20" placeholder="例如：悬疑 / 都市 / 玄幻"></div>
+      </div>
+      <label class="field-label" for="ideaText">一句话灵感</label>
+      <textarea id="ideaText" class="bk-note idea-text" rows="2" maxlength="2000" placeholder="例如：海边小城的旧邮差，收到一封寄给十年前的自己的信。"></textarea>
+      <label class="field-label" for="ideaExtra">补充要求（可不填）</label>
+      <input id="ideaExtra" class="bk-note" maxlength="500" placeholder="例如：主角是女性；不要系统流；想要轻松一点">
+      <div class="idea-actions">
+        <button type="button" class="btn btn-soft btn-sm" id="ideaRunIns"><svg class="icon"><use href="#i-spark"/></svg>① 生成灵感方向</button>
+        <button type="button" class="link-btn" id="ideaCopyIns">复制灵感写作包</button>
+        <span class="modal-grow"></span>
+        <button type="button" class="btn btn-soft btn-sm" id="ideaRunPlan"><svg class="icon"><use href="#i-spark"/></svg>② 展开成策划案</button>
+        <button type="button" class="link-btn" id="ideaCopyPlan">复制策划写作包</button>
+      </div>
+      <p class="idea-status" id="ideaStatus">AI 会使用「AI 设置」里选好的来源；没有可用 AI 时用「复制写作包」去网页 AI 粘贴发送。</p>
+      <label class="field-label" for="ideaResult">灵感方向 / 策划案（可以先改再建书）</label>
+      <textarea id="ideaResult" class="bk-note idea-result" rows="9" placeholder="这里会显示 AI 生成的灵感方向或策划案，你也可以直接粘贴自己写好的内容。"></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-primary" id="ideaCreateBtn"><svg class="icon"><use href="#i-plus"/></svg>用这份内容新建一本书</button>
+      </div>`, (root) => {
+      const statusEl = root.querySelector('#ideaStatus');
+      const resultEl = root.querySelector('#ideaResult');
+      let busy = false;
+
+      const readForm = () => ({
+        title: root.querySelector('#ideaTitle').value.trim(),
+        genre: root.querySelector('#ideaGenre').value.trim(),
+        idea: root.querySelector('#ideaText').value.trim(),
+        extra: root.querySelector('#ideaExtra').value.trim(),
+      });
+
+      const ideaForKind = (kind) => {
+        const f = readForm();
+        const base = f.idea || '（见上方已生成的灵感方向）';
+        if (kind === 'planning' && resultEl.value.trim()) {
+          return base + '\n\n【已确认的灵感方向】\n' + resultEl.value.trim();
+        }
+        return base;
+      };
+
+      const setBusy = (on, text) => {
+        busy = on;
+        ['#ideaRunIns', '#ideaRunPlan', '#ideaCopyIns', '#ideaCopyPlan', '#ideaCreateBtn'].forEach(sel => {
+          const b = root.querySelector(sel); if (b) b.disabled = on;
+        });
+        if (text) statusEl.textContent = text;
+      };
+
+      const runIdea = async (kind) => {
+        if (busy) return;
+        const f = readForm();
+        const idea = ideaForKind(kind);
+        if (!f.idea && !resultEl.value.trim()) { toast('先写下一句话灵感', { type: 'error' }); return; }
+        setBusy(true, kind === 'inspiration' ? '正在生成灵感方向，请稍候…' : '正在展开策划案，请稍候…');
+        let live = '';
+        try {
+          const final = await streamIdeaRequest(
+            { kind, idea, title: f.title, genre: f.genre, extra: f.extra },
+            (ev) => {
+              if (ev.type === 'status' && ev.message) statusEl.textContent = ev.message;
+              else if (ev.type === 'output' && ev.text) { live += ev.text; resultEl.value = live; resultEl.scrollTop = resultEl.scrollHeight; }
+            },
+          );
+          const text = (final && final.text) ? final.text : live;
+          resultEl.value = text.trim();
+          statusEl.textContent = kind === 'inspiration'
+            ? `灵感方向生成完成（${text.trim().length} 字）。满意就点「② 展开成策划案」，不满意可以再生成一次。`
+            : `策划案生成完成（${text.trim().length} 字）。可以直接修改，然后点右下角「用这份内容新建一本书」。`;
+          setBusy(false);
+        } catch (e) {
+          statusEl.textContent = e.message || '生成失败';
+          setBusy(false);
+          toast(e.message || '生成失败', { type: 'error' });
+        }
+      };
+
+      const copyIdeaPack = async (kind) => {
+        const f = readForm();
+        if (!f.idea && !resultEl.value.trim()) { toast('先写下一句话灵感', { type: 'error' }); return; }
+        try {
+          const res = await api('/api/idea/pack', {
+            method: 'POST',
+            body: { kind, idea: ideaForKind(kind), title: f.title, genre: f.genre, extra: f.extra },
+          });
+          await copyText(res.pack);
+          toast(`已复制${kind === 'inspiration' ? '灵感' : '策划'}写作包，去网页 AI 粘贴发送，再把回复贴进下面的框`);
+          statusEl.textContent = '写作包已复制。把回复粘贴到下面的大框里，需要的话先改一改，再新建书。';
+        } catch (e) { toast(e.message, { type: 'error' }); }
+      };
+
+      root.querySelector('#ideaRunIns').addEventListener('click', () => runIdea('inspiration'));
+      root.querySelector('#ideaRunPlan').addEventListener('click', () => runIdea('planning'));
+      root.querySelector('#ideaCopyIns').addEventListener('click', () => copyIdeaPack('inspiration'));
+      root.querySelector('#ideaCopyPlan').addEventListener('click', () => copyIdeaPack('planning'));
+
+      root.querySelector('#ideaCreateBtn').addEventListener('click', async () => {
+        if (busy) return;
+        const f = readForm();
+        const plan = resultEl.value.trim();
+        if (!f.title) { toast('请先给新书起个名字（上面第一栏）', { type: 'error' }); root.querySelector('#ideaTitle').focus(); return; }
+        if (!plan) { toast('还没有灵感方向或策划案：先生成、或者直接写进下面的大框', { type: 'error' }); root.querySelector('#ideaResult').focus(); return; }
+        try {
+          const res = await api('/api/books/from-plan', {
+            method: 'POST',
+            body: { title: f.title, genre: f.genre, idea: f.idea, plan, target_words: 3000 },
+          });
+          closeModal();
+          await refreshBootstrap();
+          renderShelf();
+          toast(`已创建新书《${res.book.title}》，策划案已写进《总纲与世界观》`);
+          await openBook(res.book.name);
+        } catch (e) { toast(e.message, { type: 'error' }); }
+      });
+    }, { className: 'modal-card-idea', focusFirst: false });
+  }
+
+  // ------------------------------------------------------------------
   // 首次启动引导 / 示例项目 / 诊断工具（M5）
   // ------------------------------------------------------------------
   function showOnboarding() {
@@ -3543,6 +3698,8 @@
     });
 
     $('#backupBtn').addEventListener('click', () => showBackups());
+    const ideaBtn = $('#ideaBtn');
+    if (ideaBtn) ideaBtn.addEventListener('click', showIdeaModal);
     const searchBtn = $('#searchBtn');
     if (searchBtn) searchBtn.addEventListener('click', () => showSearchModal());
     $('#sideNav').addEventListener('click', (e) => {
@@ -3675,7 +3832,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

@@ -439,6 +439,21 @@ class Handler(BaseHTTPRequestHandler):
                 idea=data.get("idea", ""), target_words=data.get("target_words", 3000),
             )
             return self._json({"book": book})
+        if len(parts) == 3 and parts[1] == "idea" and parts[2] == "pack" and method == "POST":
+            data = self._read_json()
+            return self._json(core.build_idea_pack(
+                data.get("kind", "inspiration"), idea=data.get("idea", ""), genre=data.get("genre", ""),
+                title=data.get("title", ""), extra=data.get("extra", ""),
+            ))
+        if len(parts) == 3 and parts[1] == "idea" and parts[2] == "stream" and method == "POST":
+            return self._stream_idea(self._read_json())
+        if len(parts) == 3 and parts[1] == "books" and parts[2] == "from-plan" and method == "POST":
+            data = self._read_json()
+            book = core.create_book_from_plan(
+                data.get("title", ""), data.get("plan", ""), genre=data.get("genre", ""),
+                idea=data.get("idea", ""), target_words=data.get("target_words", 3000),
+            )
+            return self._json({"book": book, "books": core.list_books()})
         if len(parts) == 2 and parts[1] == "sample" and method == "POST":
             book = sample.create_sample_book()
             return self._json({"book": book, "books": core.list_books()})
@@ -617,9 +632,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._stream_ai(name, self._read_json())
         return self._error(404, "没有这个接口")
 
-    def _stream_ai(self, name, data):
-        """校验来源并启动流式写作；验证错误仍按普通 400 JSON 返回。"""
-        kind = data.get("kind", "outline")
+    def _resolve_engine(self, data):
+        """校验 AI 来源并返回 (engine, engine_label)；没有可用来源时抛出 UserError。"""
         info = ai_status()
         api_info = info.get("api") or {}
         available = [e["id"] for e in info.get("engines", []) if e.get("available")]
@@ -627,28 +641,23 @@ class Handler(BaseHTTPRequestHandler):
         if engine == "api":
             if not api_info.get("configured"):
                 raise core.UserError("自定义 API 还没有配置好，请先点「AI 设置」填写地址和模型。")
-            engine_label = "自定义 API · " + (api_info.get("model") or "已配置")
-        else:
-            if not available and not api_info.get("configured"):
-                raise core.UserError("本机没有检测到可用的 AI 命令行，也没有配置自定义 API。请点「AI 设置」或改用「复制写作包」。")
-            if not engine:
-                engine = info.get("default") or (available[0] if available else "")
-            if engine == "api":
-                engine_label = "自定义 API · " + (api_info.get("model") or "已配置")
-            else:
-                if engine not in engines.ENGINE_LABELS:
-                    raise core.UserError("不认识的本机 AI 引擎：" + str(engine))
-                if engine not in available:
-                    raise core.UserError("本机没有检测到 " + engines.label_of(engine) + " 命令行，请换一个引擎、配置自定义 API，或改用「复制写作包」。")
-                engine_label = engines.label_of(engine)
+            return "api", "自定义 API · " + (api_info.get("model") or "已配置")
+        if not available and not api_info.get("configured"):
+            raise core.UserError("本机没有检测到可用的 AI 命令行，也没有配置自定义 API。请点「AI 设置」或改用「复制写作包」。")
+        if not engine:
+            engine = info.get("default") or (available[0] if available else "")
+        if engine == "api":
+            return "api", "自定义 API · " + (api_info.get("model") or "已配置")
+        if engine not in engines.ENGINE_LABELS:
+            raise core.UserError("不认识的本机 AI 引擎：" + str(engine))
+        if engine not in available:
+            raise core.UserError("本机没有检测到 " + engines.label_of(engine) + " 命令行，请换一个引擎、配置自定义 API，或改用「复制写作包」。")
+        return engine, engines.label_of(engine)
 
-        pack = core.build_writing_pack(
-            name, kind, data.get("path"), data.get("extra", ""),
-            selection=data.get("selection", ""), action=data.get("action", ""),
-            volume=data.get("volume", 0),
-        )
+    def _run_stream(self, kind, pack, engine, engine_label, data, cwd, book_name="", rebuild=None, allow_segments=False):
+        """按统一样式把一次流式生成结果推给前端（NDJSON）。"""
         segments = 1
-        if kind == "continue":
+        if allow_segments and kind == "continue":
             try:
                 segments = max(1, min(int(data.get("segments") or 1), 4))
             except (TypeError, ValueError):
@@ -669,7 +678,6 @@ class Handler(BaseHTTPRequestHandler):
             "sources": [s.get("label") for s in pack.get("sources", [])],
         }):
             cancel.set()
-        cwd = str(core.get_book_path(name, ""))
 
         def call_engine(prompt_text):
             if engine == "api":
@@ -686,14 +694,10 @@ class Handler(BaseHTTPRequestHandler):
                     if cancel.is_set():
                         break
                     self._stream_event({"type": "segment", "index": i + 1, "total": segments})
-                    if i == 0:
+                    if i == 0 or rebuild is None:
                         prompt_text = pack["pack"]
                     else:
-                        prompt_text = core.build_writing_pack(
-                            name, kind, data.get("path"), data.get("extra", ""),
-                            selection=data.get("selection", ""), action=data.get("action", ""),
-                            volume=data.get("volume", 0), draft_tail=combined_text,
-                        )["pack"]
+                        prompt_text = rebuild(combined_text)
                     seg_res = call_engine(prompt_text) or {}
                     seg_text = (seg_res.get("text") or "").strip()
                     combined_text = core.join_continuation(combined_text, seg_text)
@@ -724,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
                     _record_task({
                         "id": task_id,
                         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "book": name,
+                        "book": book_name,
                         "kind": kind,
                         "engine": engine,
                         "engine_label": engine_label,
@@ -745,6 +749,40 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             _unregister_ai_run(run_id)
             self._end_stream()
+
+    def _stream_ai(self, name, data):
+        """校验来源并启动流式写作；验证错误仍按普通 400 JSON 返回。"""
+        kind = data.get("kind", "outline")
+        engine, engine_label = self._resolve_engine(data)
+        pack = core.build_writing_pack(
+            name, kind, data.get("path"), data.get("extra", ""),
+            selection=data.get("selection", ""), action=data.get("action", ""),
+            volume=data.get("volume", 0),
+        )
+
+        def rebuild(tail):
+            return core.build_writing_pack(
+                name, kind, data.get("path"), data.get("extra", ""),
+                selection=data.get("selection", ""), action=data.get("action", ""),
+                volume=data.get("volume", 0), draft_tail=tail,
+            )["pack"]
+
+        self._run_stream(
+            kind, pack, engine, engine_label, data, str(core.get_book_path(name, "")),
+            book_name=name, rebuild=rebuild, allow_segments=True,
+        )
+
+    def _stream_idea(self, data):
+        """灵感 / 策划模式：不依赖已有作品的流式生成。"""
+        kind = data.get("kind", "inspiration")
+        if kind not in ("inspiration", "planning"):
+            raise core.UserError("这个接口只支持灵感和策划模式")
+        engine, engine_label = self._resolve_engine(data)
+        pack = core.build_idea_pack(
+            kind, idea=data.get("idea", ""), genre=data.get("genre", ""),
+            title=data.get("title", ""), extra=data.get("extra", ""),
+        )
+        self._run_stream(kind, pack, engine, engine_label, data, str(core.LIB_DIR), book_name="")
 
 
 # --------------------------------------------------------------------------

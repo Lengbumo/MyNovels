@@ -58,6 +58,8 @@ KINDS = {
     "archive": "提取档案变更候选",
     "resume": "生成续写恢复包",
     "volume": "出分卷卷纲",
+    "inspiration": "生成灵感方向",
+    "planning": "生成策划案",
 }
 REWRITE_ACTIONS = {
     "expand": "扩写",
@@ -675,9 +677,9 @@ def _set_frontmatter(prefix, key, value):
 
 
 _AI_SECTION_RE = re.compile(
-    r"^## (AI 细纲草稿|AI 审稿意见|AI 档案变更候选|AI 续写恢复包)(?:（第 \d+ 章）)?", re.M
+    r"^## (AI 细纲草稿|AI 审稿意见|AI 档案变更候选|AI 续写恢复包|AI 灵感方向|AI 策划案)(?:（第 \d+ 章）)?", re.M
 )
-_AI_SECTION_ORDER = ("AI 细纲草稿", "AI 审稿意见", "AI 档案变更候选", "AI 续写恢复包")
+_AI_SECTION_ORDER = ("AI 细纲草稿", "AI 审稿意见", "AI 档案变更候选", "AI 续写恢复包", "AI 灵感方向", "AI 策划案")
 
 
 def _upsert_ai_section(raw, marker, section):
@@ -1082,6 +1084,18 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append("要求：")
         lines.append("- 依次包含：小说名称与一句话梗概；当前卷、章节与剧情阶段；全书主线和当前主要冲突；已完成剧情摘要；当前人物状态与关系；时间线、地点、关键物品和能力；未解决伏笔；近期与中期计划；文风与禁止项；下一章详细创作指令。")
         lines.append("- 只使用档案与已确认内容，缺失处明确标注，不补造；精简到可以直接放进新对话。")
+    elif kind == "inspiration":
+        lines.append("请根据上面的作品档案和作者补充的灵感，给出一个最值得展开的故事方向，不要写正文，也不要急着展开完整世界观和分卷大纲。")
+        lines.append("要求：")
+        lines.append("- 依次写清：一句话梗概；主角身份、核心欲望与当前困境；核心冲突与主要对手；3~5 个最值得读者期待的卖点；与常见套路的区别、最有辨识度的设定；长篇连载的扩展空间与创作风险。")
+        lines.append("- 如果这个创意有明显问题，直接指出并给优化方案；不得虚构市场数据或读者反馈。")
+        lines.append("- 只输出方向本身，不要解释你的思路，不要复述档案。")
+    elif kind == "planning":
+        lines.append("请根据上面的作品档案和作者确认的创意方向，写一份可以直接落进新书档案的策划案，不要写正文。")
+        lines.append("要求：")
+        lines.append("- 依次写清：世界背景与社会规则、势力结构、力量体系 / 金手指（来源、功能、使用条件、代价、成长路径与边界）、主角与重要角色的身份 / 欲望 / 目标 / 性格 / 行为底线 / 语言特点 / 弱点 / 成长方向、核心主线与阶段性矛盾、题材需要重点检查的规则。")
+        lines.append("- 设定必须能影响剧情和人物选择；未确认的内容标成「建议/待确认」，不要写成既定事实。")
+        lines.append("- 只输出策划案本身，不要解释你的思路。")
     elif kind == "volume":
         vol_num = _int(volume, 0) or _next_volume_num(bdir)
         lines.append(f"请为《{meta['title']}》策划「第 {vol_num} 卷」的卷纲，不要写正文。")
@@ -1213,7 +1227,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append(f"===== 当前章节正文（第 {current['num']} 章 {current['title']}） =====")
         lines.append(cur_body.strip() or "（这一章还没有正文）")
         lines.append("")
-    elif kind in ("resume", "volume"):
+    elif kind in ("resume", "volume", "inspiration", "planning"):
         pass
 
     pack, trimmed = _apply_pack_budget("\n".join(lines).strip() + "\n")
@@ -1260,6 +1274,30 @@ def apply_generation(book, kind, path, text, target=None):
     if not text.strip():
         raise UserError("还没有粘贴 AI 的回复")
     bdir = _book_dir(book)
+
+    if kind == "planning":
+        target_title = (target or "").strip()
+        if target_title:
+            created = create_book_from_plan(target_title, text)
+            return {"applied": "planning", "created": created, "prev_text": ""}
+        raw = _read_book_doc(bdir, "00-总纲与世界观.md")
+        if not raw.strip():
+            raw = "# 总纲与世界观\n"
+        section = f"## AI 策划案\n\n{text}\n"
+        new_raw = _upsert_ai_section(raw, "AI 策划案", section)
+        return write_doc(book, "00-总纲与世界观.md", new_raw, None) | {
+            "prev_text": raw, "applied": "planning", "target": "00-总纲与世界观.md",
+        }
+
+    if kind == "inspiration":
+        raw = _read_book_doc(bdir, "03-当前进度.md")
+        if not raw.strip():
+            raw = "# 当前进度\n"
+        section = f"## AI 灵感方向\n\n{text}\n"
+        new_raw = _upsert_ai_section(raw, "AI 灵感方向", section)
+        return write_doc(book, "03-当前进度.md", new_raw, None) | {
+            "prev_text": raw, "applied": "inspiration", "target": "03-当前进度.md",
+        }
 
     if kind == "outline":
         meta = _book_summary(bdir)
@@ -2011,3 +2049,94 @@ def replace_in_book(book, query, replacement, scope="all", paths=None):
         total += found
         files.append({"path": rel, "title": title, "count": found})
     return {"ok": True, "query": q, "replacement": replacement, "replaced": total, "files": files}
+
+
+# --------------------------------------------------------------------------
+# M6：灵感模式 / 策划模式（无书也能从一句话灵感开始）
+# --------------------------------------------------------------------------
+
+def _idea_instruction_lines(kind, idea, title="", genre="", extra=""):
+    lines = []
+    if kind == "inspiration":
+        lines.append("请围绕下面的一句话灵感 / 碎片想法，给出一个最值得展开的故事方向，不要写正文，也不要急着展开完整世界观和分卷大纲。")
+        lines.append("要求：")
+        lines.append("- 依次写清：一句话梗概；主角身份、核心欲望与当前困境；核心冲突与主要对手；3~5 个最值得读者期待的卖点；与常见套路的区别、最有辨识度的设定；长篇连载的扩展空间与创作风险。")
+        lines.append("- 如果创意有明显问题，直接指出并给优化方案；不得虚构市场数据或读者反馈。")
+        lines.append("- 只输出方向本身，不要解释你的思路。")
+    else:
+        lines.append("请根据下面已经确认的灵感方向，写一份可以直接落进新书档案的策划案，不要写正文。")
+        lines.append("要求：")
+        lines.append("- 依次写清：世界背景与社会规则、势力结构、力量体系 / 金手指（来源、功能、使用条件、代价、成长路径与边界）、主角与重要角色的身份 / 欲望 / 目标 / 性格 / 行为底线 / 语言特点 / 弱点 / 成长方向、核心主线与阶段性矛盾、题材需要重点检查的规则。")
+        lines.append("- 设定必须能影响剧情和人物选择；未确认的内容标成「建议/待确认」，不要写成既定事实。")
+        lines.append("- 只输出策划案本身，不要解释你的思路。")
+    lines.append("")
+    lines.append("【作者的灵感与要求】")
+    if (title or "").strip():
+        lines.append(f"- 暂定书名：{title.strip()}")
+    if (genre or "").strip():
+        lines.append(f"- 题材偏好：{genre.strip()}")
+    lines.append(f"- 一句话灵感 / 方向：{idea.strip()}")
+    if (extra or "").strip():
+        lines.append(f"- 补充要求：{extra.strip()}")
+    return lines
+
+
+def build_idea_pack(kind, idea="", genre="", title="", extra=""):
+    """不依赖已有作品，为「从一句话灵感开始」组装灵感 / 策划写作包。"""
+    if kind not in ("inspiration", "planning"):
+        raise UserError("这个任务只支持灵感模式和策划模式")
+    idea = (idea or "").strip()
+    if not idea:
+        raise UserError("请先写下一句话灵感或故事方向")
+    if len(idea) > 4000:
+        raise UserError("灵感内容太长了，控制在 4000 字以内")
+    guide = writing_control.build_control_guidance(kind)
+    lines = ["你是一位资深中文小说策划编辑，正在帮助作者把一个灵感变成可以开写的故事。", ""]
+    if guide["global"]:
+        lines.append("【创作总控 · 全局规则】")
+        lines.append(guide["global"])
+        lines.append("")
+    lines.append(f"【本次任务：{KINDS[kind]}】")
+    lines.extend(_idea_instruction_lines(kind, idea, title=title, genre=genre, extra=extra))
+    if guide["mode"] or guide["modules"]:
+        lines.append("")
+        lines.append("【创作总控 · 当前任务模式】")
+        if guide["mode"]:
+            lines.append(guide["mode"])
+        if guide["modules"]:
+            lines.append("")
+            lines.append(guide["modules"])
+    pack = "\n".join(lines).strip() + "\n"
+    return {
+        "kind": kind,
+        "pack": pack,
+        "sources": guide["sources"],
+        "budget": {"limit": PACK_BUDGET_CHARS, "used": len(pack), "trimmed": []},
+    }
+
+
+def create_book_from_plan(title, plan_text, genre="", idea="", target_words=3000, name=None):
+    """把一份策划案写进新书模板：新建作品，并用策划案填充《总纲与世界观》。"""
+    plan = clean_ai_text(plan_text or "")
+    if not plan.strip():
+        raise UserError("策划案是空的，先生成或粘贴一份策划案")
+    title = (title or "").strip()
+    if not title:
+        raise UserError("请先给新书起个名字")
+    book = create_book(title=title, genre=genre, idea=idea or "（待确认）", target_words=target_words, name=name)
+    bname = book["name"]
+    bdir = _book_dir(bname)
+    raw = _read_book_doc(bdir, "00-总纲与世界观.md")
+    prefix, _body = strip_frontmatter(raw)
+    one_line = (idea or "").strip() or "（待确认）"
+    body = (
+        "# 总纲与世界观\n\n"
+        "## 一句话故事\n\n" + one_line + "\n\n"
+        "## 策划案（AI 生成，待确认）\n\n" + plan.strip() + "\n"
+    )
+    write_doc(bname, "00-总纲与世界观.md", prefix + body)
+    prog = _read_book_doc(bdir, "03-当前进度.md")
+    pprefix, pbody = strip_frontmatter(prog)
+    pbody = pbody.rstrip() + "\n\n## 起步备忘\n\n- 本书由策划案创建：先确认世界观、人物与主线，再出第 1 章细纲。\n"
+    write_doc(bname, "03-当前进度.md", pprefix + pbody)
+    return get_book(bname)
