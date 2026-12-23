@@ -2350,3 +2350,86 @@ def story_map(book):
             "timeline": len(timeline),
         },
     }
+
+
+# --------------------------------------------------------------------------
+# M7（产品化）：回收站
+# --------------------------------------------------------------------------
+
+_TRASH_NAME_RE = re.compile(r"^(.*?)-\d{8}-\d{6}(?:-\d+)?$")
+
+
+def _trash_title(dirname):
+    m = _TRASH_NAME_RE.match(dirname or "")
+    return m.group(1) if m else (dirname or "")
+
+
+def list_trash():
+    """列出回收站里的作品：删除时间新的在前。"""
+    ensure_dirs()
+    items = []
+    if not TRASH_DIR.is_dir():
+        return items
+    for d in TRASH_DIR.iterdir():
+        if not d.is_dir() or d.is_symlink() or d.name.startswith("."):
+            continue
+        try:
+            ts = d.stat().st_mtime
+        except OSError:
+            ts = 0
+        chapter_count = 0
+        words = 0
+        cdir = d / CHAPTER_DIR
+        if cdir.is_dir():
+            for f in cdir.iterdir():
+                if f.is_file() and f.suffix.lower() == ".md" and not f.name.startswith("."):
+                    chapter_count += 1
+                    try:
+                        words += _chapter_meta(f)["words"]
+                    except OSError:
+                        pass
+        items.append({
+            "name": d.name,
+            "title": _trash_title(d.name),
+            "deleted_at": int(ts),
+            "deleted_text": _human_time(ts),
+            "chapter_count": chapter_count,
+            "words": words,
+        })
+    items.sort(key=lambda x: x["deleted_at"], reverse=True)
+    return items
+
+
+def restore_trash(name):
+    """把回收站里的一项移回书架；书架上已有同名作品时报错。"""
+    ensure_dirs()
+    name = (name or "").strip()
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        raise UserError("回收站条目不正确")
+    src = TRASH_DIR / name
+    if not src.is_dir() or src.is_symlink():
+        raise NotFound("回收站里找不到这一项")
+    title = _trash_title(name)
+    target = LIB_DIR / title
+    if target.exists():
+        raise UserError("书架上已经有同名作品了，请先给它改个名或移走再恢复")
+    shutil.move(str(src), str(target))
+    return {"ok": True, "book": title}
+
+
+def empty_trash():
+    """清空回收站（不可恢复）。"""
+    ensure_dirs()
+    removed = 0
+    if TRASH_DIR.is_dir():
+        for item in list(TRASH_DIR.iterdir()):
+            try:
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(str(item), ignore_errors=True)
+                    removed += 1
+                elif item.is_file():
+                    item.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    return {"ok": True, "removed": removed}

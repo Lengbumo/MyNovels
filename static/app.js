@@ -3760,6 +3760,56 @@
   }
 
   // ------------------------------------------------------------------
+  // 回收站（v0.9 产品化）
+  // ------------------------------------------------------------------
+  async function showTrash(msg) {
+    let data;
+    try { data = await api('/api/trash'); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const items = data.items || [];
+    const rows = items.map(it => `
+      <div class="trash-row" data-name="${esc(it.name)}">
+        <div class="trash-main">
+          <b>${esc(it.title)}</b>
+          <span>删除于 ${esc(it.deleted_text)} · ${fmt(it.chapter_count)} 章 · ${fmt(it.words)} 字</span>
+        </div>
+        <div class="trash-actions"><button type="button" class="btn btn-ghost btn-sm" data-trash-restore>恢复</button></div>
+      </div>`).join('');
+    openModal(`<h2>回收站</h2>
+      <p class="modal-lede">删除的作品会先放进这里，可以随时恢复到书架；清空回收站之后就不能找回了。</p>
+      ${msg ? `<p class="bk-msg">${esc(msg)}</p>` : ''}
+      <div class="trash-list">${rows || '<p class="hint">回收站是空的，没有需要找回的作品。</p>'}</div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="trashEmptyBtn" ${items.length ? '' : 'disabled'}>清空回收站</button>
+        <span class="modal-grow"></span>
+        <button type="button" class="btn btn-ghost" data-close>关闭</button>
+      </div>`, (root) => {
+      root.querySelector('.trash-list').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-trash-restore]');
+        if (!btn) return;
+        const row = btn.closest('.trash-row');
+        btn.disabled = true;
+        try {
+          const res = await api('/api/trash/restore', { method: 'POST', body: { name: row.dataset.name } });
+          await refreshBootstrap();
+          if (state.view === 'shelf') renderShelf();
+          toast(`已把《${res.result.book}》恢复到书架`);
+          await showTrash();
+        } catch (err) { toast(err.message, { type: 'error' }); btn.disabled = false; }
+      });
+      root.querySelector('#trashEmptyBtn').addEventListener('click', async () => {
+        const ok = window.confirm('清空回收站后这些作品就找不回来了，确定清空吗？');
+        if (!ok) return;
+        try {
+          const res = await api('/api/trash/empty', { method: 'POST', body: {} });
+          toast(`已清空回收站（删除 ${res.result.removed} 项）`);
+          await showTrash();
+        } catch (err) { toast(err.message, { type: 'error' }); }
+      });
+    }, { className: 'modal-card-trash', focusFirst: false });
+  }
+
+  // ------------------------------------------------------------------
   // 首次启动引导 / 示例项目 / 诊断工具（M5）
   // ------------------------------------------------------------------
   function showOnboarding() {
@@ -3929,6 +3979,8 @@
     $('#backupBtn').addEventListener('click', () => showBackups());
     const ideaBtn = $('#ideaBtn');
     if (ideaBtn) ideaBtn.addEventListener('click', showIdeaModal);
+    const trashBtn = $('#trashBtn');
+    if (trashBtn) trashBtn.addEventListener('click', () => showTrash());
     const searchBtn = $('#searchBtn');
     if (searchBtn) searchBtn.addEventListener('click', () => showSearchModal());
     $('#sideNav').addEventListener('click', (e) => {
@@ -4064,7 +4116,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate, showTrash };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

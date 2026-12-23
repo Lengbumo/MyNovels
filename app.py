@@ -456,6 +456,15 @@ class Handler(BaseHTTPRequestHandler):
                 idea=data.get("idea", ""), target_words=data.get("target_words", 3000),
             )
             return self._json({"book": book, "books": core.list_books()})
+        if len(parts) == 2 and parts[1] == "trash" and method == "GET":
+            return self._json({"items": core.list_trash()})
+        if len(parts) == 3 and parts[1] == "trash" and parts[2] == "restore" and method == "POST":
+            data = self._read_json()
+            result = core.restore_trash(data.get("name", ""))
+            return self._json({"result": result, "books": core.list_books(), "items": core.list_trash()})
+        if len(parts) == 3 and parts[1] == "trash" and parts[2] == "empty" and method == "POST":
+            result = core.empty_trash()
+            return self._json({"result": result, "items": core.list_trash()})
         if len(parts) == 2 and parts[1] == "sample" and method == "POST":
             book = sample.create_sample_book()
             return self._json({"book": book, "books": core.list_books()})
