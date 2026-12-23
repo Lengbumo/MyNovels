@@ -3131,8 +3131,37 @@
   function saveSnippets(arr) {
     try { localStorage.setItem('mn-snippets', JSON.stringify(arr.slice(0, 20))); } catch (e) { /* 忽略 */ }
   }
+  const TASK_TPL_KINDS = [
+    ['outline', '出细纲'], ['continue', '续写'], ['polish', '润色'], ['review', '审稿'],
+    ['summary', '章节摘要'], ['archive', '档案变更候选'], ['resume', '续写恢复包'], ['volume', '出卷纲'],
+  ];
+  function taskKindLabel(kind) {
+    const hit = TASK_TPL_KINDS.find(k => k[0] === kind);
+    return hit ? hit[1] : kind;
+  }
+  function loadTaskTemplates() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('mn-task-templates') || '[]');
+      return Array.isArray(arr) ? arr.filter(x => x && typeof x.prompt === 'string' && x.kind) : [];
+    } catch (e) { return []; }
+  }
+  function saveTaskTemplates(arr) {
+    try { localStorage.setItem('mn-task-templates', JSON.stringify(arr.slice(0, 20))); } catch (e) { /* 忽略 */ }
+  }
+  function applyTaskTemplate(tpl) {
+    if (!tpl) return;
+    if (!state.book) { toast('先打开一本书，再套用任务模板', { type: 'error' }); return; }
+    closeModal();
+    setAsstKind(tpl.kind);
+    const ta = $('#extraNote');
+    if (ta) ta.value = tpl.prompt || '';
+    openAssistant();
+    toast(`已套用模板「${tpl.name}」：任务切到「${taskKindLabel(tpl.kind)}」，固定要求已填好`);
+  }
+
   function showSnippets() {
     const arr = loadSnippets();
+    const tpls = loadTaskTemplates();
     const rows = arr.map((s, i) => `
       <div class="snippet-item">
         <div class="snippet-meta"><b>${esc(s.name || '未命名指令')}</b><span>${esc(s.text)}</span></div>
@@ -3141,13 +3170,36 @@
           <button type="button" class="btn btn-ghost btn-sm" data-snippet-del="${i}">删除</button>
         </div>
       </div>`).join('') || '<p class="hint">还没有保存过常用指令。</p>';
-    openModal(`<h2>常用指令模板</h2>
-      <p class="modal-lede">把常用的补充要求（比如「节奏快一点」「多写对话」）存下来，下次一键填进「这次想特别交代的」。</p>
-      <div class="snippet-list" id="snippetList">${rows}</div>
-      <div class="snippet-form">
-        <input id="snippetName" placeholder="起个名字，例如：快节奏">
-        <textarea id="snippetText" rows="2" placeholder="指令内容，例如：这一章节奏再快一点，少写环境描写。"></textarea>
-        <button type="button" class="btn btn-primary btn-sm" id="snippetAdd">保存为常用指令</button>
+    const kindOptions = TASK_TPL_KINDS.map(k => `<option value="${k[0]}">${esc(k[1])}</option>`).join('');
+    const tplRows = tpls.map((t, i) => `
+      <div class="snippet-item">
+        <div class="snippet-meta"><b>${esc(t.name || taskKindLabel(t.kind))} <span class="tpl-kind">${esc(taskKindLabel(t.kind))}</span></b><span>${esc(t.prompt)}</span></div>
+        <div class="snippet-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-tpl-use="${i}">套用</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-tpl-del="${i}">删除</button>
+        </div>
+      </div>`).join('') || '<p class="hint">还没有任务模板。选一个任务类型，写下固定要求，就能在任何一个「这次想特别交代的」框里一键套用。</p>';
+
+    openModal(`<h2>指令与任务模板</h2>
+      <p class="modal-lede">都存在这台电脑的浏览器里：「常用指令」是一句话要求，随时填进「这次想特别交代的」；「我的任务模板」把「任务类型 + 一段固定提示词」存起来，一键切换任务并填好要求。</p>
+      <div class="tpl-section">
+        <p class="export-label">常用指令模板</p>
+        <div class="snippet-list" id="snippetList">${rows}</div>
+        <div class="snippet-form">
+          <input id="snippetName" placeholder="起个名字，例如：快节奏">
+          <textarea id="snippetText" rows="2" placeholder="指令内容，例如：这一章节奏再快一点，少写环境描写。"></textarea>
+          <button type="button" class="btn btn-primary btn-sm" id="snippetAdd">保存为常用指令</button>
+        </div>
+      </div>
+      <div class="tpl-section">
+        <p class="export-label">我的任务模板（自定义提示词）</p>
+        <div class="snippet-list" id="tplList">${tplRows}</div>
+        <div class="snippet-form">
+          <input id="tplName" placeholder="模板名，例如：章节收尾钩子强化">
+          <select id="tplKind" class="export-select" aria-label="任务类型">${kindOptions}</select>
+          <textarea id="tplPrompt" rows="2" placeholder="固定提示词 / 附加要求，例如：结尾一定留一个具体动作的钩子，不要总结，不要旁白点题。"></textarea>
+          <button type="button" class="btn btn-primary btn-sm" id="tplAdd">保存为任务模板</button>
+        </div>
       </div>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
       root.querySelector('#snippetList').addEventListener('click', (e) => {
@@ -3172,6 +3224,27 @@
         next.unshift({ name: name || '常用指令', text });
         saveSnippets(next);
         toast('已保存常用指令');
+        showSnippets();
+      });
+      root.querySelector('#tplList').addEventListener('click', (e) => {
+        const use = e.target.closest('[data-tpl-use]');
+        const del = e.target.closest('[data-tpl-del]');
+        if (use) {
+          applyTaskTemplate(tpls[Number(use.dataset.tplUse)]);
+        } else if (del) {
+          saveTaskTemplates(tpls.filter((_, i) => i !== Number(del.dataset.tplDel)));
+          showSnippets();
+        }
+      });
+      root.querySelector('#tplAdd').addEventListener('click', () => {
+        const name = root.querySelector('#tplName').value.trim();
+        const kind = root.querySelector('#tplKind').value;
+        const prompt = root.querySelector('#tplPrompt').value.trim();
+        if (!prompt) { toast('先写下这个模板要带上的固定提示词', { type: 'error' }); return; }
+        const next = loadTaskTemplates();
+        next.unshift({ name: name || taskKindLabel(kind), kind, prompt });
+        saveTaskTemplates(next);
+        toast('已保存任务模板');
         showSnippets();
       });
     }, { className: 'modal-card-snippet' });
@@ -3866,6 +3939,8 @@
     $('#rewriteCancel').addEventListener('click', clearRewrite);
     $('#taskLogBtn').addEventListener('click', showTaskLog);
     $('#snippetsBtn').addEventListener('click', showSnippets);
+    const taskTplBtn = $('#taskTplBtn');
+    if (taskTplBtn) taskTplBtn.addEventListener('click', showSnippets);
     $('#openAiConfigBtn').addEventListener('click', () => {
       const hasCli = aiProviders().some(p => p.kind === 'cli');
       showAiConfig(hasCli ? 'local' : 'api');
@@ -3923,7 +3998,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

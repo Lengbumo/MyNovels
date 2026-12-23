@@ -1237,3 +1237,13 @@ h1, h2, h3, p { margin: 0; }
 .tl-head span { font-size: 11.5px; color: var(--ink-3); margin-left: auto; }
 .tl-card p { margin: 5px 0 3px; font-size: 13px; line-height: 1.7; color: var(--ink); }
 .tl-people { font-size: 11.5px; color: var(--ink-3); }
+
+/* =====================================================================
+   M6：自定义本地提示词 / 任务模板
+   ===================================================================== */
+.snippet-row { gap: 12px; }
+.tpl-section { margin-bottom: 14px; }
+.tpl-section + .tpl-section { border-top: 1px dashed var(--line); padding-top: 12px; }
+.tpl-kind { display: inline-block; font-size: 10.5px; font-weight: 500; padding: 1px 6px; border-radius: 5px; margin-left: 4px; background: var(--accent-soft); color: var(--accent); }
+.snippet-form select.export-select { width: 100%; }
+.modal-card.modal-card-snippet { width: min(660px, calc(100vw - 32px)); }
