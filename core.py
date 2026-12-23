@@ -61,6 +61,14 @@ KINDS = {
     "inspiration": "生成灵感方向",
     "planning": "生成策划案",
 }
+PLAN_TABLE_GUIDE = [
+    "- 在策划案最后，请附带以下四张 Markdown 表格（标题和列名、顺序必须完全一致，方便一键填进书稿档案）：",
+    "  - `## 人物关系`：| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |",
+    "  - `## 伏笔账本`：| 编号 | 伏笔内容 | 埋设章节 | 计划回收窗口 | 状态 | 关联 / 回收说明 |",
+    "  - `## 故事时间线`：| 故事时间 | 对应章节 | 地点 | 关键事件 | 影响的人物 |",
+    "  - `## 分卷规划`：| 卷 | 卷名 | 核心目标 | 章节范围 | 阶段冲突 | 状态 |",
+    "- 表格里人物名前后一致；状态列只填 `待回收` / `已铺垫推进` / `已回收` / `已废弃`；没想好的格子留空，不要删列。",
+]
 REWRITE_ACTIONS = {
     "expand": "扩写",
     "compress": "压缩",
@@ -1096,6 +1104,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append("- 依次写清：世界背景与社会规则、势力结构、力量体系 / 金手指（来源、功能、使用条件、代价、成长路径与边界）、主角与重要角色的身份 / 欲望 / 目标 / 性格 / 行为底线 / 语言特点 / 弱点 / 成长方向、核心主线与阶段性矛盾、题材需要重点检查的规则。")
         lines.append("- 设定必须能影响剧情和人物选择；未确认的内容标成「建议/待确认」，不要写成既定事实。")
         lines.append("- 只输出策划案本身，不要解释你的思路。")
+        lines.extend(PLAN_TABLE_GUIDE)
     elif kind == "volume":
         vol_num = _int(volume, 0) or _next_volume_num(bdir)
         lines.append(f"请为《{meta['title']}》策划「第 {vol_num} 卷」的卷纲，不要写正文。")
@@ -1285,9 +1294,11 @@ def apply_generation(book, kind, path, text, target=None):
             raw = "# 总纲与世界观\n"
         section = f"## AI 策划案\n\n{text}\n"
         new_raw = _upsert_ai_section(raw, "AI 策划案", section)
-        return write_doc(book, "00-总纲与世界观.md", new_raw, None) | {
+        payload = write_doc(book, "00-总纲与世界观.md", new_raw, None) | {
             "prev_text": raw, "applied": "planning", "target": "00-总纲与世界观.md",
         }
+        payload["filled"] = _apply_plan_tables(book, text)
+        return payload
 
     if kind == "inspiration":
         raw = _read_book_doc(bdir, "03-当前进度.md")
@@ -2069,6 +2080,7 @@ def _idea_instruction_lines(kind, idea, title="", genre="", extra=""):
         lines.append("- 依次写清：世界背景与社会规则、势力结构、力量体系 / 金手指（来源、功能、使用条件、代价、成长路径与边界）、主角与重要角色的身份 / 欲望 / 目标 / 性格 / 行为底线 / 语言特点 / 弱点 / 成长方向、核心主线与阶段性矛盾、题材需要重点检查的规则。")
         lines.append("- 设定必须能影响剧情和人物选择；未确认的内容标成「建议/待确认」，不要写成既定事实。")
         lines.append("- 只输出策划案本身，不要解释你的思路。")
+        lines.extend(PLAN_TABLE_GUIDE)
     lines.append("")
     lines.append("【作者的灵感与要求】")
     if (title or "").strip():
@@ -2115,6 +2127,108 @@ def build_idea_pack(kind, idea="", genre="", title="", extra=""):
     }
 
 
+PLAN_TABLE_SPECS = (
+    ("relations", "01-人物状态卡.md", "人物关系",
+     "| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |\n"
+     "| :--- | :--- | :--- | :--- | :--- | :--- |", 6),
+    ("foreshadow", "02-伏笔与时间线.md", "伏笔账本",
+     "| 编号 | 伏笔内容 | 埋设章节 | 计划回收窗口 | 状态 | 关联 / 回收说明 |\n"
+     "| :--- | :--- | :--- | :--- | :--- | :--- |", 6),
+    ("timeline", "02-伏笔与时间线.md", "故事时间线",
+     "| 故事时间 | 对应章节 | 地点 | 关键事件 | 影响的人物 |\n"
+     "| :--- | :--- | :--- | :--- | :--- |", 5),
+    ("volumes", "07-卷章规划.md", "分卷规划",
+     "| 卷 | 卷名 | 核心目标 | 章节范围 | 阶段冲突 | 状态 |\n"
+     "| :--- | :--- | :--- | :--- | :--- | :--- |", 6),
+)
+
+
+def _plan_tables_from_text(text):
+    """从 AI 策划案里抽出四类表格：人物关系 / 伏笔账本 / 故事时间线 / 分卷规划。"""
+    found = {}
+    for t in parse_markdown_tables(text):
+        heading = t.get("heading") or ""
+        headers = [(h or "").strip() for h in (t.get("headers") or [])]
+        joined = " ".join(headers)
+        rows = [r for r in (t.get("rows") or []) if any((c or "").strip() for c in r)]
+        if not rows:
+            continue
+        if "人物关系" in heading or ("关系" in joined and "人物" in joined):
+            key = "relations"
+        elif "伏笔" in heading or "伏笔" in joined:
+            key = "foreshadow"
+        elif "时间线" in heading or ("故事时间" in joined and "事件" in joined):
+            key = "timeline"
+        elif "分卷" in heading or "卷名" in joined:
+            key = "volumes"
+        else:
+            continue
+        found.setdefault(key, rows)
+    return found
+
+
+def _format_table_row(row, width):
+    cells = [str(c or "").replace("|", "／").replace("\n", " ").strip() for c in row][:width]
+    cells += [""] * (width - len(cells))
+    return "| " + " | ".join(cells) + " |"
+
+
+def _match_table_kind(kind, heading, headers):
+    joined = " ".join(headers or [])
+    if kind == "relations":
+        return "关系" in (heading or "") or ("人物" in joined and "关系" in joined)
+    if kind == "foreshadow":
+        return "伏笔" in (heading or "") or "伏笔" in joined
+    if kind == "timeline":
+        return "时间线" in (heading or "") or ("故事时间" in joined and "事件" in joined)
+    if kind == "volumes":
+        return "分卷" in (heading or "") or "卷名" in joined
+    return False
+
+
+def _fill_doc_table(book, rel, kind, rows, fallback_heading, header_md, width):
+    """把 rows 写进目标档案对应的表格；文档里没有这张表时在末尾补一张。返回 {path, rows, prev_text}。"""
+    bdir = _book_dir(book)
+    raw = _read_book_doc(bdir, rel)
+    if not raw.strip():
+        tpl = TEMPLATE_DIR / rel
+        raw = _render_template(rel, {"BOOK_TITLE": book}) if tpl.is_file() else f"# {rel[:-3]}\n"
+        raw = raw.replace("{{BOOK_TITLE}}", book)
+    prefix, body = strip_frontmatter(raw)
+    lines = body.splitlines()
+    target = None
+    for t in parse_markdown_tables(body):
+        if _match_table_kind(kind, t.get("heading"), t.get("headers")):
+            target = t
+            break
+    if target:
+        w = len(target["headers"]) or width
+        new_lines = [_format_table_row(r, w) for r in rows]
+        if target["row_lines"]:
+            lines[target["row_lines"][0]: target["row_lines"][-1] + 1] = new_lines
+        else:
+            at = target["header_line"] + 2
+            lines[at:at] = new_lines
+        new_body = "\n".join(lines) + "\n"
+    else:
+        new_lines = [_format_table_row(r, width) for r in rows]
+        new_body = body.rstrip() + f"\n\n## {fallback_heading}\n\n{header_md}\n" + "\n".join(new_lines) + "\n"
+    write_doc(book, rel, prefix + new_body, None)
+    return {"path": rel, "rows": len(rows), "prev_text": raw}
+
+
+def _apply_plan_tables(book, text):
+    """把策划案里的四类表格分别填进 01 / 02 / 07 档案。返回已填写的文档清单。"""
+    found = _plan_tables_from_text(text)
+    filled = []
+    for kind, rel, fallback_heading, header_md, width in PLAN_TABLE_SPECS:
+        rows = found.get(kind)
+        if not rows:
+            continue
+        filled.append(_fill_doc_table(book, rel, kind, rows, fallback_heading, header_md, width))
+    return filled
+
+
 def create_book_from_plan(title, plan_text, genre="", idea="", target_words=3000, name=None):
     """把一份策划案写进新书模板：新建作品，并用策划案填充《总纲与世界观》。"""
     plan = clean_ai_text(plan_text or "")
@@ -2139,6 +2253,8 @@ def create_book_from_plan(title, plan_text, genre="", idea="", target_words=3000
     pprefix, pbody = strip_frontmatter(prog)
     pbody = pbody.rstrip() + "\n\n## 起步备忘\n\n- 本书由策划案创建：先确认世界观、人物与主线，再出第 1 章细纲。\n"
     write_doc(bname, "03-当前进度.md", pprefix + pbody)
+    # 策划案里如果带了人物关系 / 伏笔账本 / 故事时间线 / 分卷规划表格，也一并填进对应档案
+    _apply_plan_tables(bname, plan)
     return get_book(bname)
 
 

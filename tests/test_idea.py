@@ -72,6 +72,80 @@ class IdeaCoreTests(unittest.TestCase):
         with self.assertRaises(core.UserError):
             core.create_book_from_plan("", "没有书名")
 
+    def test_planning_prompt_requests_archive_tables(self):
+        pack = core.build_idea_pack("planning", idea="无限流想法")
+        for word in ("## 人物关系", "## 伏笔账本", "## 故事时间线", "## 分卷规划"):
+            self.assertIn(word, pack["pack"])
+        book_pack = core.build_writing_pack("已有之书", "planning", None, "补充")
+        self.assertIn("## 人物关系", book_pack["pack"])
+
+    def test_create_book_from_plan_fills_tables_when_present(self):
+        plan = (
+            "## 世界观\n\n无限流。\n\n"
+            "## 人物关系\n\n| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |\n"
+            "| :--- | :--- | :--- | :--- | :--- | :--- |\n| 甲 | 乙 | 搭档 | 信任 | 同行 | 第 1 章 |\n\n"
+            "## 分卷规划\n\n| 卷 | 卷名 | 核心目标 | 章节范围 | 阶段冲突 | 状态 |\n"
+            "| :--- | :--- | :--- | :--- | :--- | :--- |\n| 第 1 卷 | 入局 | 活下来 | 第 1 章 ~ 第 10 章 | 规则不明 | 规划中 |\n"
+        )
+        book = core.create_book_from_plan("带表策划书", plan, genre="无限流", idea="想法")
+        data = core.story_map(book["name"])
+        self.assertEqual(data["counts"]["relations"], 1)
+        self.assertIn("入局", core.read_doc(book["name"], "07-卷章规划.md")["text"])
+
+    def test_planning_apply_fills_archive_tables(self):
+        core.create_book(title="档案之书", genre="无限流", idea="一个想法", target_words=3000)
+        # 模拟旧版模板：01 里没有人物关系表
+        raw01 = core.read_doc("档案之书", "01-人物状态卡.md")["text"]
+        core.write_doc("档案之书", "01-人物状态卡.md", raw01.split("## 人物关系")[0].rstrip() + "\n")
+        plan = """## 世界观
+
+无限流副本，规则不明。
+
+## 人物关系
+
+| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 陈默 | 林夏 | 搭档 | 信任 | 一起闯关 | 第 1 章 |
+
+## 伏笔账本
+
+| 编号 | 伏笔内容 | 埋设章节 | 计划回收窗口 | 状态 | 关联 / 回收说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| F01 | 门牌号会变 | 第 1 章 | 第 5 章 | 待回收 | 与主线有关 |
+
+## 故事时间线
+
+| 故事时间 | 对应章节 | 地点 | 关键事件 | 影响的人物 |
+| :--- | :--- | :--- | :--- | :--- |
+| 第一夜 | 第 1 章 | 地铁站 | 第一次进入副本 | 陈默、林夏 |
+
+## 分卷规划
+
+| 卷 | 卷名 | 核心目标 | 章节范围 | 阶段冲突 | 状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 第 1 卷 | 入局 | 活下来 | 第 1 章 ~ 第 10 章 | 规则不明 | 规划中 |
+"""
+        res = core.apply_generation("档案之书", "planning", None, plan)
+        self.assertEqual(res["applied"], "planning")
+        filled_paths = [f["path"] for f in res["filled"]]
+        self.assertEqual(filled_paths, ["01-人物状态卡.md", "02-伏笔与时间线.md", "02-伏笔与时间线.md", "07-卷章规划.md"])
+        chars = core.read_doc("档案之书", "01-人物状态卡.md")["text"]
+        self.assertIn("## 人物关系", chars)
+        self.assertIn("| 陈默 | 林夏 | 搭档 |", chars)
+        ledger = core.read_doc("档案之书", "02-伏笔与时间线.md")["text"]
+        self.assertIn("F01", ledger)
+        self.assertIn("第一次进入副本", ledger)
+        plan_doc = core.read_doc("档案之书", "07-卷章规划.md")["text"]
+        self.assertIn("入局", plan_doc)
+        bible = core.read_doc("档案之书", "00-总纲与世界观.md")["text"]
+        self.assertIn("## AI 策划案", bible)
+        story = core.story_map("档案之书")
+        self.assertEqual(story["counts"]["relations"], 1)
+        self.assertEqual(story["counts"]["timeline"], 1)
+        # 全部写表前都留了历史快照，可回退
+        for rel in ("01-人物状态卡.md", "02-伏笔与时间线.md", "07-卷章规划.md"):
+            self.assertTrue(core.list_history("档案之书", rel), rel)
+
     def test_apply_generation_for_inspiration_and_planning(self):
         res = core.apply_generation("已有之书", "inspiration", None, "## 方向\n\n一个邮差的故事。")
         self.assertEqual(res["applied"], "inspiration")

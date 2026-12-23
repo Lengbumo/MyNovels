@@ -162,9 +162,10 @@
     archive: { apply: '存进《当前进度》', confirm: { title: '把档案变更候选存进《当前进度》？', text: '只会保存为「AI 档案变更候选」清单，不会自动改你的档案；你看过再手动更新。', ok: '存进《当前进度》' } },
     resume: { apply: '存进《当前进度》', confirm: { title: '把续写恢复包存进《当前进度》？', text: '会作为「AI 续写恢复包」附在《当前进度》末尾，方便下次开新对话时直接粘贴。', ok: '存进《当前进度》' } },
     volume: { apply: '存进《卷章规划》', confirm: { title: '把卷纲存进《卷章规划》？', text: '会写入《卷章规划》里对应卷的「卷纲」段落，写后续章节时写作包会自动带上。', ok: '存进《卷章规划》' } },
+    planning: { apply: '写进书稿档案', confirm: { title: '用这份策划案生成书稿档案？', text: '会把策划案写进《总纲与世界观》的「AI 策划案」，并把里面的人物关系、伏笔账本、故事时间线、分卷规划四张表分别填进《人物状态卡》《伏笔与时间线》《卷章规划》。对应表格原有的行会被替换，修改前会自动留历史快照。', ok: '写进书稿档案' } },
   };
   const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔' };
-  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写' };
+  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向' };
 
   // ------------------------------------------------------------------
   // 书架
@@ -1265,7 +1266,7 @@
   }
 
   function userCanUse(kind) {
-    if (kind === 'outline' || kind === 'resume' || kind === 'volume') return true;
+    if (kind === 'outline' || kind === 'resume' || kind === 'volume' || kind === 'planning' || kind === 'inspiration') return true;
     return !!(state.doc && state.doc.is_chapter);
   }
 
@@ -1938,13 +1939,21 @@
       const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/apply`, { method: 'POST', body });
       const res = data.result;
       state.book = data.book;
-      state.lastApply = { path: res.path, prev_text: res.prev_text, version: res.version };
+      state.lastApply = { path: res.path, prev_text: res.prev_text, version: res.version, filled: res.filled || [] };
 
       if (state.doc && res.path === state.doc.path) {
         state.doc = res;
         state.dirty = false;
         showDocContent(state.doc);
         updateDocHeader(); updateWordStatus(); setSaveState('saved');
+      } else if (state.doc && (res.filled || []).some(f => f.path === state.doc.path)) {
+        try {
+          const fresh = await api(`/api/books/${encodeURIComponent(state.book.name)}/file?path=${encodeURIComponent(state.doc.path)}`);
+          state.doc = fresh.doc;
+          state.dirty = false;
+          showDocContent(state.doc);
+          updateDocHeader(); updateWordStatus(); setSaveState('saved');
+        } catch (err) { /* 忽略刷新失败 */ }
       }
       renderNav();
       $('#aiReply').value = '';
@@ -1952,7 +1961,10 @@
       state.lastRun = null;
       updateAssistantState();
 
-      const msg = kind === 'outline' ? '细纲已存进《当前进度》'
+      const filledCount = (res.filled || []).length;
+      const msg = kind === 'planning' ? (filledCount ? `策划案已写进《总纲与世界观》，并填好 ${filledCount} 处书稿档案表格` : '策划案已写进《总纲与世界观》')
+        : kind === 'inspiration' ? '灵感方向已存进《当前进度》'
+        : kind === 'outline' ? '细纲已存进《当前进度》'
         : kind === 'review' ? '审稿意见已存进《当前进度》'
         : kind === 'summary' ? '章节摘要已存进《章节摘要》'
         : kind === 'archive' ? '档案变更候选已存进《当前进度》'
@@ -2011,6 +2023,8 @@
     if (kind === 'archive') return { running: '正在提取档案变更候选', done: '变更候选写好了', failed: '没能提取变更候选' };
     if (kind === 'resume') return { running: '正在整理续写恢复包', done: '续写恢复包写好了', failed: '没能生成续写恢复包' };
     if (kind === 'volume') return { running: '正在策划下一卷卷纲', done: '卷纲写好了，看看这一版', failed: '卷纲没写出来' };
+    if (kind === 'planning') return { running: '正在生成策划案和书稿档案', done: '策划案写好了，看看这一版', failed: '策划案没写出来' };
+    if (kind === 'inspiration') return { running: '正在想灵感方向', done: '灵感方向写好了', failed: '没能生成灵感方向' };
     if (kind === 'rewrite') {
       const label = REWRITE_LABELS[action] || '改写';
       return { running: `正在${label}选中的片段`, done: '改写好了，看看这一稿', failed: '这段没改成' };
@@ -2487,6 +2501,15 @@
     const la = state.lastApply;
     if (!la || !la.prev_text) return;
     try {
+      for (const f of (la.filled || [])) {
+        if (!f || !f.path || typeof f.prev_text !== 'string') continue;
+        try {
+          await api(`/api/books/${encodeURIComponent(state.book.name)}/file`, {
+            method: 'PUT',
+            body: { path: f.path, text: f.prev_text },
+          });
+        } catch (err) { /* 单个档案恢复失败不影响其余 */ }
+      }
       const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/file`, {
         method: 'PUT',
         body: { path: la.path, text: la.prev_text, base_version: la.version },
