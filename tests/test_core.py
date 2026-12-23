@@ -484,5 +484,142 @@ class HistoryTests(CoreTestBase):
         self.assertEqual(core.list_history("另一本书", "00-总纲与世界观.md"), [])
 
 
+class SummaryAndModeTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch1 = core.create_chapter("测试之书", "雾起西市")
+        raw1 = self.ch1["prefix"] + self.ch1["heading"] + "\n\n第一章正文：雾从坊墙根涨上来。\n"
+        core.write_doc("测试之书", self.ch1["path"], raw1, base_version=self.ch1["version"])
+        self.ch2 = core.create_chapter("测试之书", "灯下问信")
+        raw2 = self.ch2["prefix"] + self.ch2["heading"] + "\n\n第二章正文：灯芯在风里晃。\n"
+        core.write_doc("测试之书", self.ch2["path"], raw2, base_version=self.ch2["version"])
+
+    def test_summary_pack_and_upsert_by_chapter(self):
+        res1 = core.apply_generation("测试之书", "summary", self.ch1["path"], "核心事件：雾起。\n人物变化：主角出场。")
+        self.assertEqual(res1["path"], "06-章节摘要.md")
+        self.assertIn("## 第 1 章 雾起西市", res1["body"])
+        res2 = core.apply_generation("测试之书", "summary", self.ch2["path"], "核心事件：灯下问信。")
+        self.assertIn("## 第 1 章 雾起西市", res2["body"])
+        self.assertIn("## 第 2 章 灯下问信", res2["body"])
+        self.assertLess(res2["body"].index("第 1 章"), res2["body"].index("第 2 章"))
+        res3 = core.apply_generation("测试之书", "summary", self.ch1["path"], "核心事件：重写第一章摘要。")
+        self.assertIn("重写第一章摘要", res3["body"])
+        self.assertNotIn("人物出场", res3["body"])
+        self.assertEqual(res3["body"].count("## 第 1 章"), 1)
+        # 写作包带上近期章节摘要
+        pack = core.build_writing_pack("测试之书", "continue", path=self.ch2["path"])
+        self.assertIn("近期章节摘要", pack["pack"])
+        self.assertIn("重写第一章摘要", pack["pack"])
+        self.assertIn("章节摘要", [s["label"] for s in pack["sources"]])
+
+    def test_archive_and_resume_pack_and_apply(self):
+        pack_a = core.build_writing_pack("测试之书", "archive", path=self.ch1["path"])
+        self.assertIn("## 5. 档案模式", pack_a["pack"])
+        self.assertIn("变更候选", pack_a["pack"])
+        self.assertIn("第一章正文", pack_a["pack"])
+        res_a = core.apply_generation("测试之书", "archive", self.ch1["path"], "人物/字段：主角所在地；建议值：西市")
+        self.assertEqual(res_a["path"], "03-当前进度.md")
+        self.assertIn("AI 档案变更候选（第 1 章）", res_a["body"])
+
+        pack_r = core.build_writing_pack("测试之书", "resume")
+        self.assertIn("## 8. 续写恢复模式", pack_r["pack"])
+        self.assertIn("续写恢复包", pack_r["pack"])
+        res_r = core.apply_generation("测试之书", "resume", None, "1. 小说名称：测试之书")
+        self.assertEqual(res_r["path"], "03-当前进度.md")
+        self.assertIn("## AI 续写恢复包", res_r["body"])
+        self.assertIn("AI 档案变更候选（第 1 章）", res_r["body"])
+
+        # 重新生成档案候选不会冲掉细纲 / 审稿
+        core.apply_generation("测试之书", "outline", None, "细纲第一版")
+        core.apply_generation("测试之书", "review", self.ch1["path"], "审稿意见一")
+        res_a2 = core.apply_generation("测试之书", "archive", self.ch1["path"], "新的候选")
+        self.assertIn("细纲第一版", res_a2["body"])
+        self.assertIn("审稿意见一", res_a2["body"])
+        self.assertIn("新的候选", res_a2["body"])
+        self.assertNotIn("建议值：西市", res_a2["body"])
+
+    def test_pack_budget_trims_large_archive(self):
+        bdir = core.LIB_DIR / "测试之书"
+        big = (bdir / "00-总纲与世界观.md").read_text(encoding="utf-8")
+        big += "\n\n## 人物小传\n\n" + ("这是一段很长的人物背景设定。" * 1200)
+        (bdir / "00-总纲与世界观.md").write_text(big, encoding="utf-8")
+        chars = (bdir / "01-人物状态卡.md").read_text(encoding="utf-8")
+        chars += "\n\n" + ("补一段很长的人物状态记录。" * 800)
+        (bdir / "01-人物状态卡.md").write_text(chars, encoding="utf-8")
+        pack = core.build_writing_pack("测试之书", "outline")
+        self.assertLessEqual(len(pack["pack"]), core.PACK_BUDGET_CHARS)
+        self.assertTrue(pack["budget"]["trimmed"])
+        self.assertEqual(pack["budget"]["limit"], core.PACK_BUDGET_CHARS)
+
+
+class ArchiveTableTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+
+    def test_archive_overview_parses_tables(self):
+        data = core.archive_overview("测试之书")
+        self.assertEqual(len(data["sources"]), 3)
+        headings = [t["heading"] for s in data["sources"] for t in s["tables"]]
+        for name in ("关键地点", "主要势力", "关键物品与能力", "人物关系", "伏笔账本", "故事时间线"):
+            self.assertIn(name, headings)
+
+    def test_update_and_append_table_rows(self):
+        # 修改已有占位行
+        res = core.update_table_row("测试之书", "01-人物状态卡.md", "人物关系", 0, [
+            "林砚", "沈灯", "旧识", "信任", "同查灯会案", "第 1 章",
+        ])
+        self.assertIn("林砚", res["body"])
+        # 新增一行
+        res = core.update_table_row("测试之书", "01-人物状态卡.md", "人物关系", None, [
+            "林砚", "周掌柜", "雇佣", "戒备", "互相试探", "第 2 章",
+        ])
+        rows = [t for t in core.parse_markdown_tables(res["body"]) if t["heading"] == "人物关系"][0]["rows"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][1], "周掌柜")
+        # 伏笔表空表也能直接新增
+        res = core.update_table_row("测试之书", "02-伏笔与时间线.md", "伏笔账本", None, [
+            "F01", "谁放的信", "第 1 章", "第 3 章", "待回收", "",
+        ])
+        fores = core.parse_foreshadows(res["text"])
+        self.assertEqual(fores[0]["id"], "F01")
+
+    def test_update_table_row_rejects_unknown_table_or_row(self):
+        with self.assertRaises(core.NotFound):
+            core.update_table_row("测试之书", "00-总纲与世界观.md", "不存在的表", 0, ["a"])
+        with self.assertRaises(core.NotFound):
+            core.update_table_row("测试之书", "00-总纲与世界观.md", "关键地点", 99, ["a"])
+
+
+class ConsistencyTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n正文内容，雾起西市，暮鼓响过三声，雾从坊墙根慢慢涨上来。\n"
+        core.write_doc("测试之书", self.ch["path"], raw, base_version=self.ch["version"])
+
+    def test_report_reports_overdue_foreshadow_and_missing_summary(self):
+        core.update_table_row("测试之书", "02-伏笔与时间线.md", "伏笔账本", None, [
+            "F01", "谁放的信", "第 1 章", "第 1 章", "待回收", "",
+        ])
+        core.complete_chapter("测试之书", self.ch["path"])
+        report = core.consistency_report("测试之书")
+        kinds = {i["kind"] for i in report["issues"]}
+        self.assertIn("foreshadow_overdue", kinds)
+        self.assertIn("summary_missing", kinds)
+        self.assertIn("characters_stale", kinds)
+        self.assertGreaterEqual(report["count"], 2)
+        core.apply_generation("测试之书", "summary", self.ch["path"], "核心事件：雾起。")
+        kinds2 = {i["kind"] for i in core.consistency_report("测试之书")["issues"]}
+        self.assertNotIn("summary_missing", kinds2)
+
+    def test_clean_book_reports_ok(self):
+        report = core.consistency_report("测试之书")
+        self.assertEqual(report["issues"][0]["kind"], "ok")
+        self.assertEqual(report["count"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

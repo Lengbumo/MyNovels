@@ -29,7 +29,9 @@ CORE_FILES = [
     ("02-伏笔与时间线.md", "伏笔与时间线"),
     ("03-当前进度.md", "当前进度"),
     ("05-写作规则.md", "写作规则"),
+    ("06-章节摘要.md", "章节摘要"),
 ]
+PACK_BUDGET_CHARS = 16000
 CHAPTER_DIR = "04-正文"
 
 FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?", re.S)
@@ -50,6 +52,9 @@ KINDS = {
     "polish": "润色本章",
     "review": "审稿本章",
     "rewrite": "改写选中片段",
+    "summary": "生成本章摘要",
+    "archive": "提取档案变更候选",
+    "resume": "生成续写恢复包",
 }
 REWRITE_ACTIONS = {
     "expand": "扩写",
@@ -654,7 +659,10 @@ def _set_frontmatter(prefix, key, value):
     return "---\n" + "\n".join(lines) + "\n---\n\n"
 
 
-_AI_SECTION_RE = re.compile(r"^## (AI 细纲草稿|AI 审稿意见)（第 \d+ 章）", re.M)
+_AI_SECTION_RE = re.compile(
+    r"^## (AI 细纲草稿|AI 审稿意见|AI 档案变更候选|AI 续写恢复包)(?:（第 \d+ 章）)?", re.M
+)
+_AI_SECTION_ORDER = ("AI 细纲草稿", "AI 审稿意见", "AI 档案变更候选", "AI 续写恢复包")
 
 
 def _upsert_ai_section(raw, marker, section):
@@ -676,10 +684,37 @@ def _upsert_ai_section(raw, marker, section):
             parts[mm.group(1)] = tail[start:end].strip()
     parts[marker] = section.strip()
     out = base
-    for key in ("AI 细纲草稿", "AI 审稿意见"):
+    for key in _AI_SECTION_ORDER:
         if key in parts:
             out = out.rstrip() + "\n\n" + parts[key].strip() + "\n"
     return out
+
+
+_SUMMARY_SECTION_RE = re.compile(r"^## 第 (\d+) 章[^\n]*\n", re.M)
+
+
+def _upsert_chapter_summary(raw, num, section):
+    """把某一章的摘要写进《章节摘要》；同章重写时原地替换，其他章保留并按章号排序。"""
+    raw = raw or ""
+    matches = list(_SUMMARY_SECTION_RE.finditer(raw))
+    base = raw[:matches[0].start()].rstrip() if matches else raw.rstrip()
+    blocks = {}
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
+        blocks[int(m.group(1))] = raw[m.start():end].strip()
+    blocks[int(num)] = section.strip()
+    out = base
+    for key in sorted(blocks):
+        out = out.rstrip() + "\n\n" + blocks[key].strip() + "\n"
+    return out
+
+
+def _recent_summaries(text, limit=3):
+    body = text or ""
+    parts = [p.strip() for p in re.split(r"(?=^## 第 \d+ 章)", body, flags=re.M) if p.strip().startswith("## 第 ")]
+    if not parts:
+        return ""
+    return "\n\n".join(parts[-limit:])
 
 
 def _upsert_outline_section(raw, section):
@@ -805,6 +840,70 @@ def _read_book_doc(bdir, fname):
     return ""
 
 
+def _split_pack_sections(pack):
+    preamble = []
+    sections = []
+    cur = None
+    for line in (pack or "").split("\n"):
+        if line.startswith("===== "):
+            if cur is not None:
+                sections.append(cur)
+            cur = {"title": line.strip("= ").strip(), "lines": [line]}
+        elif cur is None:
+            preamble.append(line)
+        else:
+            cur["lines"].append(line)
+    if cur is not None:
+        sections.append(cur)
+    return preamble, sections
+
+
+def _apply_pack_budget(pack, budget=PACK_BUDGET_CHARS):
+    """超过字数预算时，按优先级压缩档案部分；返回 (新写作包, 已精简项列表)。"""
+    trimmed = []
+    if not budget or len(pack) <= budget:
+        return pack, trimmed
+    preamble, sections = _split_pack_sections(pack)
+
+    def rebuild():
+        lines = list(preamble)
+        for sec in sections:
+            lines.extend(sec["lines"])
+        return "\n".join(lines).strip() + "\n"
+
+    # 1) 近期章节摘要只留最近一章
+    for sec in sections:
+        if sec["title"].startswith("近期章节摘要"):
+            text = "\n".join(sec["lines"][1:]).strip()
+            blocks = [b.strip() for b in re.split(r"(?=^## 第 \d+ 章)", text, flags=re.M) if b.strip()]
+            if len(blocks) > 1:
+                sec["lines"] = [sec["lines"][0], "", blocks[-1], ""]
+                trimmed.append("章节摘要仅保留最近一章")
+            break
+
+    # 2) 总纲只保留文风与避雷
+    if len(rebuild()) > budget:
+        for sec in sections:
+            if sec["title"].startswith("00 总纲与世界观"):
+                text = "\n".join(sec["lines"][1:])
+                style = _extract_section(text, "文风与避雷")
+                body = ["（总纲正文较长，本次只保留文风与避雷；完整设定见书稿档案。）", "", style] if style else ["（总纲正文较长，本次已省略；完整设定见书稿档案。）"]
+                sec["lines"] = [sec["lines"][0], ""] + body + [""]
+                trimmed.append("总纲与世界观（仅保留文风）")
+                break
+
+    # 3) 依次省略当前进度、人物状态卡
+    for prefix_, label in (("03 当前进度", "当前进度"), ("01 人物状态卡", "人物状态卡")):
+        if len(rebuild()) <= budget:
+            break
+        before = len(sections)
+        sections = [sec for sec in sections if not sec["title"].startswith(prefix_)]
+        if len(sections) < before:
+            trimmed.append(label)
+
+    return rebuild(), trimmed
+
+
 def build_writing_pack(book, kind, path=None, extra="", selection="", action=""):
     if kind not in KINDS:
         raise UserError("不认识的写作任务")
@@ -819,11 +918,13 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
     ledger_raw = _read_book_doc(bdir, "02-伏笔与时间线.md")
     progress_raw = _read_book_doc(bdir, "03-当前进度.md")
     rules_raw = _read_book_doc(bdir, "05-写作规则.md")
+    summary_raw = _read_book_doc(bdir, "06-章节摘要.md")
     _, bible_body = parse_frontmatter(bible_raw)
     _, chars_body = parse_frontmatter(chars_raw)
     _, ledger_body = parse_frontmatter(ledger_raw)
     _, progress_body = parse_frontmatter(progress_raw)
     _, rules_body = parse_frontmatter(rules_raw)
+    _, summary_body = parse_frontmatter(summary_raw)
 
     current = None
     if path:
@@ -889,6 +990,27 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         lines.append("要求：")
         lines.append("- 保持原片段的人称、时态、事实、人物语气与上下文衔接，不改变剧情走向。")
         lines.append("- 不要重复上下文里已经出现的内容，改写稿要能直接替换原片段。")
+    elif kind == "summary":
+        if current is None:
+            raise UserError("章节摘要只能用在正文章节上，请先在左侧选中一个章节")
+        lines.append("请为下面的「当前章节正文」生成一张章节摘要卡，用于长篇续写时回忆前情。")
+        lines.append("要求：")
+        lines.append("- 依次写清：核心事件、主要人物行动、新增信息、人物/关系/能力/物品变化、时间与地点变化、伏笔变化、章节结尾状态、下一章承接点。")
+        lines.append("- 只写已在本章正文中发生的内容，不要推测或补造；信息缺失就写「未提及」。")
+        lines.append("- 控制在 300 字以内，条目式，不要解释。")
+    elif kind == "archive":
+        if current is None:
+            raise UserError("档案变更候选只能用在正文章节上，请先在左侧选中一个章节")
+        lines.append("请根据下面的「当前章节正文」，提取需要更新到书稿档案里的变更候选。")
+        lines.append("要求：")
+        lines.append("- 只输出变更候选列表；每项写清：档案/字段、当前值、建议值、证据（原文摘录或章节号）、状态（待确认）。")
+        lines.append("- 覆盖人物状态、人物关系、地点、物品/能力、时间线、伏笔六类；没有变化的类别不必勉强写。")
+        lines.append("- 不要直接改写档案；没有证据的内容标为「假设」。")
+    elif kind == "resume":
+        lines.append("请根据上面的书稿档案生成一份「续写恢复包」，让新的对话可以直接接着写。")
+        lines.append("要求：")
+        lines.append("- 依次包含：小说名称与一句话梗概；当前卷、章节与剧情阶段；全书主线和当前主要冲突；已完成剧情摘要；当前人物状态与关系；时间线、地点、关键物品和能力；未解决伏笔；近期与中期计划；文风与禁止项；下一章详细创作指令。")
+        lines.append("- 只使用档案与已确认内容，缺失处明确标注，不补造；精简到可以直接放进新对话。")
     else:  # polish
         if current is None:
             raise UserError("润色只能用在正文章节上，请先在左侧选中一个章节")
@@ -933,6 +1055,13 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         lines.append("===== 03 当前进度 =====")
         lines.append(progress_body.strip() or "（暂无）")
         lines.append("")
+        if summary_body.strip():
+            recent_limit = 10 if kind == "resume" else 3
+            recent = _recent_summaries(summary_body, recent_limit)
+            if recent:
+                lines.append("===== 近期章节摘要 =====")
+                lines.append(recent)
+                lines.append("")
 
     if rules_body.strip():
         lines.append("===== 05 作者写作规则 =====")
@@ -990,8 +1119,16 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         lines.append("===== 选中的片段（只改写这一段） =====")
         lines.append(selection.strip())
         lines.append("")
+    elif kind in ("summary", "archive"):
+        cur_raw = _read_book_doc(bdir, current["path"])
+        _, _, cur_body = _split_chapter_raw(cur_raw)
+        lines.append(f"===== 当前章节正文（第 {current['num']} 章 {current['title']}） =====")
+        lines.append(cur_body.strip() or "（这一章还没有正文）")
+        lines.append("")
+    elif kind == "resume":
+        pass
 
-    pack = "\n".join(lines).strip() + "\n"
+    pack, trimmed = _apply_pack_budget("\n".join(lines).strip() + "\n")
     sources = []
     for fname, label, raw in (
         ("00-总纲与世界观.md", "总纲与世界观", bible_raw),
@@ -999,6 +1136,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         ("02-伏笔与时间线.md", "伏笔与时间线", ledger_raw),
         ("03-当前进度.md", "当前进度", progress_raw),
         ("05-写作规则.md", "写作规则", rules_raw),
+        ("06-章节摘要.md", "章节摘要", summary_raw),
     ):
         if raw.strip():
             sources.append({"path": fname, "label": label, "chars": len(raw)})
@@ -1010,6 +1148,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         "chars": len(pack),
         "sources": sources,
         "current_chapter": current["path"] if current else None,
+        "budget": {"limit": PACK_BUDGET_CHARS, "used": len(pack), "trimmed": trimmed},
     }
 
 
@@ -1044,6 +1183,14 @@ def apply_generation(book, kind, path, text, target=None):
         prev = _read_book_doc(bdir, "03-当前进度.md")
         return write_doc(book, "03-当前进度.md", new_raw, None) | {"prev_text": prev, "applied": "outline", "target_chapter": target_num}
 
+    if kind == "resume":
+        raw = _read_book_doc(bdir, "03-当前进度.md")
+        if not raw.strip():
+            raw = "# 当前进度\n"
+        section = f"## AI 续写恢复包\n\n{text}\n"
+        new_raw = _upsert_ai_section(raw, "AI 续写恢复包", section)
+        return write_doc(book, "03-当前进度.md", new_raw, None) | {"prev_text": raw, "applied": "resume"}
+
     rel_norm = "/".join(_rel_parts(path or ""))
     if not rel_norm.startswith(CHAPTER_DIR + "/"):
         raise UserError("这个动作只能用在正文章节上，请先在左侧选中一个章节")
@@ -1060,6 +1207,27 @@ def apply_generation(book, kind, path, text, target=None):
         new_raw = _upsert_ai_section(raw, "AI 审稿意见", section)
         return write_doc(book, "03-当前进度.md", new_raw, None) | {
             "prev_text": raw, "applied": "review", "target_chapter": chapter["num"],
+        }
+
+    if kind == "archive":
+        raw = _read_book_doc(bdir, "03-当前进度.md")
+        if not raw.strip():
+            raw = "# 当前进度\n"
+        section = f"## AI 档案变更候选（第 {chapter['num']} 章）\n\n{text}\n"
+        new_raw = _upsert_ai_section(raw, "AI 档案变更候选", section)
+        return write_doc(book, "03-当前进度.md", new_raw, None) | {
+            "prev_text": raw, "applied": "archive", "target_chapter": chapter["num"],
+        }
+
+    if kind == "summary":
+        raw = _read_book_doc(bdir, "06-章节摘要.md")
+        if not raw.strip():
+            tpl = TEMPLATE_DIR / "06-章节摘要.md"
+            raw = _render_template("06-章节摘要.md", {"BOOK_TITLE": book}) if tpl.is_file() else "# 章节摘要\n"
+        section = f"## 第 {chapter['num']} 章 {chapter['title']}\n\n{text}\n"
+        new_raw = _upsert_chapter_summary(raw, chapter["num"], section)
+        return write_doc(book, "06-章节摘要.md", new_raw, None) | {
+            "prev_text": raw, "applied": "summary", "target_chapter": chapter["num"],
         }
 
     doc_path = _doc_path(book, rel_norm)
@@ -1242,3 +1410,191 @@ def restore_history(book, rel, name):
     payload["prev_text"] = prev
     payload["restored"] = snap["name"]
     return payload
+
+
+# --------------------------------------------------------------------------
+# 结构化档案：解析/写回 Markdown 表格
+# --------------------------------------------------------------------------
+
+def _table_cells(line):
+    s = (line or "").strip()
+    if not (s.startswith("|") and s.endswith("|")):
+        return None
+    return [c.strip() for c in s.strip("|").split("|")]
+
+
+def _is_table_sep(cells):
+    if not cells:
+        return False
+    return all(c and set(c) <= set("-: ") for c in cells)
+
+
+def _heading_text(line):
+    m = re.match(r"^\s{0,3}(#{2,4})\s+(.+?)\s*$", line or "")
+    return m.group(2).strip() if m else None
+
+
+def parse_markdown_tables(text):
+    """解析 Markdown 的表格，带上标题与行列位置（row_lines 用于写回）。"""
+    lines = (text or "").splitlines()
+    tables = []
+    heading = ""
+    i = 0
+    while i < len(lines):
+        h = _heading_text(lines[i])
+        if h:
+            heading = h
+            i += 1
+            continue
+        cells = _table_cells(lines[i])
+        if cells is not None and i + 1 < len(lines):
+            sep = _table_cells(lines[i + 1])
+            if sep is not None and _is_table_sep(sep):
+                rows = []
+                row_lines = []
+                j = i + 2
+                while j < len(lines):
+                    rc = _table_cells(lines[j])
+                    if rc is None:
+                        break
+                    if not _is_table_sep(rc):
+                        rows.append(rc)
+                        row_lines.append(j)
+                    j += 1
+                tables.append({
+                    "heading": heading,
+                    "headers": cells,
+                    "rows": rows,
+                    "header_line": i,
+                    "row_lines": row_lines,
+                    "end_line": j,
+                })
+                i = j
+                continue
+        i += 1
+    return tables
+
+
+def archive_overview(book):
+    bdir = _book_dir(book)
+    out = []
+    for fname, label in (
+        ("00-总纲与世界观.md", "总纲与世界观"),
+        ("01-人物状态卡.md", "人物状态卡"),
+        ("02-伏笔与时间线.md", "伏笔与时间线"),
+    ):
+        raw = _read_book_doc(bdir, fname)
+        _, body = parse_frontmatter(raw)
+        tables = parse_markdown_tables(body)
+        out.append({
+            "path": fname,
+            "label": label,
+            "tables": [{
+                "index": idx, "heading": t["heading"], "headers": t["headers"], "rows": t["rows"],
+            } for idx, t in enumerate(tables)],
+        })
+    ledger = _read_book_doc(bdir, "02-伏笔与时间线.md")
+    fores = parse_foreshadows(ledger)
+    return {"sources": out, "foreshadows": fores, "pending": pending_foreshadows(fores)}
+
+
+def update_table_row(book, rel, heading, row_index, cells):
+    """修改某张表的一行；row_index 为 None 表示在表格末尾新增一行。"""
+    rel_norm = "/".join(_rel_parts(rel))
+    path = _doc_path(book, rel_norm)
+    if not path.is_file():
+        raise NotFound("找不到这个文档")
+    if not isinstance(cells, list):
+        raise UserError("表格内容格式不正确")
+    raw = path.read_text(encoding="utf-8-sig", errors="replace")
+    prefix, body = strip_frontmatter(raw)
+    lines = body.splitlines()
+    tables = [t for t in parse_markdown_tables(body) if t["heading"] == (heading or "").strip()]
+    if not tables:
+        raise NotFound("找不到这张表格")
+    table = tables[0]
+    width = len(table["headers"])
+    new_cells = [str(c).replace("|", "／").replace("\n", " ").strip() for c in cells][:width]
+    while len(new_cells) < width:
+        new_cells.append("")
+    new_line = "| " + " | ".join(new_cells) + " |"
+    if row_index is None:
+        insert_at = table["row_lines"][-1] + 1 if table["row_lines"] else table["header_line"] + 2
+        lines.insert(insert_at, new_line)
+    else:
+        try:
+            idx = int(row_index)
+        except (TypeError, ValueError):
+            raise UserError("表格行号不正确")
+        if idx < 0 or idx >= len(table["row_lines"]):
+            raise NotFound("找不到这一行（可能刚被别处改过）")
+        lines[table["row_lines"][idx]] = new_line
+    new_text = prefix + "\n".join(lines) + ("\n" if not body.endswith("\n") else "")
+    return write_doc(book, rel_norm, new_text, None)
+
+
+# --------------------------------------------------------------------------
+# 一致性检查
+# --------------------------------------------------------------------------
+
+def _frontmatter_int(raw, key):
+    m = re.search(rf"^{re.escape(key)}\s*:\s*(\d+)", raw or "", re.M)
+    return int(m.group(1)) if m else 0
+
+
+def _chapter_nums_in_summary(text):
+    return {int(m.group(1)) for m in re.finditer(r"^## 第 (\d+) 章", text or "", re.M)}
+
+
+def _first_number(text):
+    m = re.search(r"(\d+)", text or "")
+    return int(m.group(1)) if m else None
+
+
+def consistency_report(book):
+    bdir = _book_dir(book)
+    meta = _book_summary(bdir)
+    chapters = _list_chapters(bdir)
+    next_num = int(meta.get("next_chapter") or 1)
+    latest = int(meta.get("latest_chapter") or 0)
+    issues = []
+
+    ledger_raw = _read_book_doc(bdir, "02-伏笔与时间线.md")
+    for r in parse_foreshadows(ledger_raw):
+        status = r.get("status") or "待回收"
+        if status in ("已回收", "已废弃"):
+            if status == "已回收" and not (r.get("note") or "").strip():
+                issues.append({
+                    "level": "info", "kind": "foreshadow_note",
+                    "message": f"伏笔 {r['id']} 已标记「已回收」，但没写回收说明或章节。",
+                })
+            continue
+        due = _first_number(r.get("window"))
+        if due is not None and due < next_num:
+            issues.append({
+                "level": "warn", "kind": "foreshadow_overdue",
+                "message": f"伏笔 {r['id']} 计划第 {due} 章前后回收，现在已推进到第 {next_num} 章，状态仍是「{status}」。",
+            })
+
+    chars_raw = _read_book_doc(bdir, "01-人物状态卡.md")
+    updated = _frontmatter_int(chars_raw, "updated_chapter")
+    if latest and updated < latest:
+        issues.append({
+            "level": "info", "kind": "characters_stale",
+            "message": f"人物状态卡更新至第 {updated or 0} 章，落后于最新完成章第 {latest} 章。",
+        })
+
+    summary_raw = _read_book_doc(bdir, "06-章节摘要.md")
+    have_summary = _chapter_nums_in_summary(summary_raw)
+    done_nums = sorted(c["num"] for c in chapters if c.get("status") == "定稿" and c.get("num"))
+    missing = [n for n in done_nums if n not in have_summary]
+    if missing:
+        nums = "、".join(f"第 {n} 章" for n in missing)
+        issues.append({
+            "level": "info", "kind": "summary_missing",
+            "message": f"{nums}已定稿，但还没有章节摘要卡（写后续章节前建议补一张）。",
+        })
+
+    if not issues:
+        issues.append({"level": "ok", "kind": "ok", "message": "没有发现明显的一致性问题。"})
+    return {"issues": issues, "count": len([i for i in issues if i["level"] != "ok"])}

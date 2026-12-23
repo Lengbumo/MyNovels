@@ -421,6 +421,16 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 _mark_task(data.get("run_id"), "accepted", True)
                 return self._json({"result": result, "book": core.get_book(name)})
+            if rest == ["archive"] and method == "GET":
+                return self._json(core.archive_overview(name))
+            if rest == ["table-row"] and method == "POST":
+                data = self._read_json()
+                doc = core.update_table_row(
+                    name, data.get("path", ""), data.get("heading", ""), data.get("row"), data.get("cells", []),
+                )
+                return self._json({"doc": doc, "archive": core.archive_overview(name), "book": core.get_book(name)})
+            if rest == ["consistency"] and method == "GET":
+                return self._json(core.consistency_report(name))
             if rest == ["history"] and method == "GET":
                 rel = (query.get("path") or [""])[0]
                 return self._json({"items": core.list_history(name, rel)})

@@ -157,7 +157,10 @@
     outline: { apply: '存进《当前进度》' },
     continue: { apply: '追加到本章末尾' },
     polish: { apply: '替换本章正文' },
-    review: { apply: '存进《当前进度》' },
+    review: { apply: '存进《当前进度》', confirm: { title: '把审稿意见存进《当前进度》？', text: '审稿意见不会改动正文，只会作为「AI 审稿意见」附在《当前进度》末尾，方便你对照修改。', ok: '存进《当前进度》' } },
+    summary: { apply: '存进《章节摘要》', confirm: { title: '把章节摘要存进《章节摘要》？', text: '会写入《章节摘要》里对应这一章的卡片，下次写后续章节时写作包会自动带上最近几章。', ok: '存进《章节摘要》' } },
+    archive: { apply: '存进《当前进度》', confirm: { title: '把档案变更候选存进《当前进度》？', text: '只会保存为「AI 档案变更候选」清单，不会自动改你的档案；你看过再手动更新。', ok: '存进《当前进度》' } },
+    resume: { apply: '存进《当前进度》', confirm: { title: '把续写恢复包存进《当前进度》？', text: '会作为「AI 续写恢复包」附在《当前进度》末尾，方便下次开新对话时直接粘贴。', ok: '存进《当前进度》' } },
   };
   const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔' };
   const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写' };
@@ -238,7 +241,7 @@
     if (!book) return;
     const active = state.doc ? state.doc.path : '';
     const pending = book.pending_foreshadows_list || [];
-    const iconFor = (p) => p.startsWith('00') ? 'book' : p.startsWith('01') ? 'users' : p.startsWith('02') ? 'thread' : p.startsWith('03') ? 'progress' : p.startsWith('05') ? 'rules' : 'book';
+    const iconFor = (p) => p.startsWith('00') ? 'book' : p.startsWith('01') ? 'users' : p.startsWith('02') ? 'thread' : p.startsWith('03') ? 'progress' : p.startsWith('05') ? 'rules' : p.startsWith('06') ? 'thread' : 'book';
 
     let html = `<p class="side-label">书稿档案</p>`;
     for (const c of book.core) {
@@ -350,7 +353,10 @@
       const core = state.book.core.find(c => c.path === doc.path);
       $('#docKind').textContent = '书稿档案 · 直接改字就行';
       $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
-      actions.innerHTML = '<button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>';
+      actions.innerHTML = `
+        <button type="button" class="btn btn-ghost btn-sm" id="archiveOverviewBtn" title="把档案里的表格整理成表单来改"><svg class="icon"><use href="#i-thread"/></svg><span class="long-label">档案总览</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="consistencyBtn" title="检查过期伏笔、状态落后和缺失摘要"><svg class="icon"><use href="#i-check"/></svg><span class="long-label">一致性检查</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>`;
     }
   }
 
@@ -1240,12 +1246,17 @@
       body: { kind, path: state.doc ? state.doc.path : null, extra: $('#extraNote').value },
     });
     state.lastPack = data;
-    $('#packMeta').textContent = `包里装了：${data.sources.map(s => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
+    let meta = `包里装了：${data.sources.map(s => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
+    if (data.budget && data.budget.trimmed && data.budget.trimmed.length) {
+      meta += ` · 已按预算精简：${data.budget.trimmed.join('、')}`;
+    }
+    $('#packMeta').textContent = meta;
     return data;
   }
 
   function userCanUse(kind) {
-    return kind === 'outline' || !!(state.doc && state.doc.is_chapter);
+    if (kind === 'outline' || kind === 'resume') return true;
+    return !!(state.doc && state.doc.is_chapter);
   }
 
   function aiProviders() {
@@ -1347,6 +1358,7 @@
     state.assistant.kind = kind;
     state.rewrite = null;
     $$('#assistant .seg button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
+    $$('#assistant .quick-btn').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
     $('#applyBtnText').textContent = ASSISTANT_COPY[kind].apply;
     updateRewriteNotice();
     updateAssistantState();
@@ -1932,6 +1944,9 @@
 
       const msg = kind === 'outline' ? '细纲已存进《当前进度》'
         : kind === 'review' ? '审稿意见已存进《当前进度》'
+        : kind === 'summary' ? '章节摘要已存进《章节摘要》'
+        : kind === 'archive' ? '档案变更候选已存进《当前进度》'
+        : kind === 'resume' ? '续写恢复包已存进《当前进度》'
         : kind === 'continue' ? '已经接到本章末尾啦'
         : kind === 'rewrite' ? '选中的片段已经替换好啦'
         : '润色稿已替换正文，原稿备份好了';
@@ -1962,14 +1977,15 @@
     const kind = state.assistant.kind;
     if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
     if (kind === 'polish' || kind === 'continue') { await showDiffPreview(kind, reply); return; }
-    if (kind === 'review') {
-      openModal(`<h2>把审稿意见存进《当前进度》？</h2>
-        <p class="modal-text">审稿意见不会改动正文，只会作为「AI 审稿意见」附在《当前进度》末尾，方便你对照修改。</p>
+    const confirmInfo = (ASSISTANT_COPY[kind] && ASSISTANT_COPY[kind].confirm) || null;
+    if (confirmInfo) {
+      openModal(`<h2>${esc(confirmInfo.title)}</h2>
+        <p class="modal-text">${esc(confirmInfo.text)}</p>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" data-close>先不用</button>
-          <button type="button" class="btn btn-primary" id="reviewConfirm">存进《当前进度》</button>
+          <button type="button" class="btn btn-primary" id="modeConfirm">${esc(confirmInfo.ok)}</button>
         </div>`, (root) => {
-        root.querySelector('#reviewConfirm').addEventListener('click', async () => { closeModal(); await performApply(reply); });
+        root.querySelector('#modeConfirm').addEventListener('click', async () => { closeModal(); await performApply(reply); });
       });
       return;
     }
@@ -1980,6 +1996,9 @@
     if (kind === 'continue') return { running: '正在续写这一章', done: '续写好了，看看这一稿', failed: '这一章没续成' };
     if (kind === 'polish') return { running: '正在润色这一章', done: '润色好了，看看这一稿', failed: '这一章没润成' };
     if (kind === 'review') return { running: '正在审稿这一章', done: '审稿意见写好了', failed: '这一章没审成' };
+    if (kind === 'summary') return { running: '正在生成这一章的摘要卡', done: '摘要卡写好了', failed: '这一章没总结成' };
+    if (kind === 'archive') return { running: '正在提取档案变更候选', done: '变更候选写好了', failed: '没能提取变更候选' };
+    if (kind === 'resume') return { running: '正在整理续写恢复包', done: '续写恢复包写好了', failed: '没能生成续写恢复包' };
     if (kind === 'rewrite') {
       const label = REWRITE_LABELS[action] || '改写';
       return { running: `正在${label}选中的片段`, done: '改写好了，看看这一稿', failed: '这段没改成' };
@@ -2606,6 +2625,94 @@
   }
 
   // ------------------------------------------------------------------
+  // 档案总览 / 一致性检查
+  // ------------------------------------------------------------------
+  async function showArchiveOverview() {
+    if (!state.book) return;
+    const q = encodeURIComponent(state.book.name);
+    let data;
+    try { data = await api(`/api/books/${q}/archive`); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+
+    const cards = data.sources.map((src, si) => {
+      const tables = (src.tables || []).map((t, ti) => {
+        const heads = (t.headers || []).map(h => `<th>${esc(h)}</th>`).join('');
+        const rows = (t.rows || []).map((r, ri) => `
+          <tr data-path="${esc(src.path)}" data-heading="${esc(t.heading)}" data-row="${ri}">
+            ${r.map((cell, ci) => `<td><input class="tbl-input" value="${esc(cell)}" data-col="${ci}" aria-label="${esc((t.headers || [])[ci] || '')}"></td>`).join('')}
+            <td class="tbl-op"><button type="button" class="btn btn-ghost btn-sm" data-save-row>保存</button></td>
+          </tr>`).join('');
+        return `<div class="arch-card">
+          <div class="arch-card-head">
+            <h3>${esc(t.heading || src.label)}</h3>
+            <button type="button" class="link-btn" data-add-row="${si}:${ti}">＋ 新增一行</button>
+          </div>
+          <div class="tbl-wrap"><table class="arch-table">
+            <thead><tr>${heads}<th></th></tr></thead>
+            <tbody data-table="${si}:${ti}">${rows}</tbody>
+          </table></div>
+        </div>`;
+      }).join('');
+      return `<section class="arch-src"><h4>${esc(src.label)}</h4>${tables || '<p class="hint">这个文档里没有表格。</p>'}</section>`;
+    }).join('');
+
+    openModal(`<h2>档案总览</h2>
+      <p class="modal-lede">把《总纲与世界观》《人物状态卡》《伏笔与时间线》里的表格整理成表单；改完点这一行的「保存」就会写回 Markdown。</p>
+      <div class="arch-body" id="archBody">${cards}</div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      root.querySelector('#archBody').addEventListener('click', async (e) => {
+        const add = e.target.closest('[data-add-row]');
+        if (add) {
+          const [si, ti] = add.dataset.addRow.split(':').map(Number);
+          const src = data.sources[si];
+          const t = src.tables[ti];
+          const tbody = root.querySelector(`tbody[data-table="${si}:${ti}"]`);
+          const tr = document.createElement('tr');
+          tr.dataset.path = src.path;
+          tr.dataset.heading = t.heading;
+          tr.dataset.newRow = '1';
+          tr.innerHTML = (t.headers || []).map((h, ci) => `<td><input class="tbl-input" value="" data-col="${ci}" aria-label="${esc(h)}"></td>`).join('')
+            + '<td class="tbl-op"><button type="button" class="btn btn-primary btn-sm" data-save-row>保存</button></td>';
+          tbody.appendChild(tr);
+          const first = tr.querySelector('input');
+          if (first) first.focus();
+          return;
+        }
+        const save = e.target.closest('[data-save-row]');
+        if (!save) return;
+        const tr = save.closest('tr');
+        const cells = Array.from(tr.querySelectorAll('.tbl-input')).map(i => i.value.trim());
+        try {
+          await api(`/api/books/${q}/table-row`, {
+            method: 'POST',
+            body: {
+              path: tr.dataset.path,
+              heading: tr.dataset.heading,
+              row: tr.dataset.newRow ? null : Number(tr.dataset.row),
+              cells,
+            },
+          });
+          toast('已保存这一行');
+          await showArchiveOverview();
+        } catch (err) { toast(err.message, { type: 'error' }); }
+      });
+    }, { className: 'modal-card-arch', focusFirst: false });
+  }
+
+  async function showConsistency() {
+    if (!state.book) return;
+    let data;
+    try { data = await api(`/api/books/${encodeURIComponent(state.book.name)}/consistency`); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const items = data.issues || [];
+    const html = items.map(it => `<div class="cons-item is-${esc(it.level || 'info')}">${esc(it.message)}</div>`).join('');
+    openModal(`<h2>一致性检查</h2>
+      <p class="modal-lede">检查过期伏笔、人物状态是否落后、已完成章节有没有摘要卡。</p>
+      <div class="cons-list">${html}</div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, null, { className: 'modal-card-cons' });
+  }
+
+  // ------------------------------------------------------------------
   // 使用说明 / 退出
   // ------------------------------------------------------------------
   function showHelp() {
@@ -2613,7 +2720,8 @@
       <ol class="help-steps">
         <li><b>选一本书</b>：回到书架点「新建一本书」，或者点开书架上已有的作品。</li>
         <li><b>在中间写字</b>：左边选要写的章节或档案，中间直接写。停笔两秒会自动保存，按 ⌘S（Windows 是 Ctrl+S）也能马上保存。左边的目录栏、右边的写作助手都能用右上角的小图标收起或展开；档案页空间够时左边会出现「本文目录」，点一下跳到对应小节。</li>
-        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写 / 润色 / 审稿」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿。写入前还能对比逐段采纳；在正文里选中一段可以「扩写 / 压缩 / 改写 / 去 AI 腔」；右上角「历史」可随时恢复旧稿。</li>
+        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写 / 润色 / 审稿」，页签下面还有「章节摘要 / 档案变更候选 / 续写恢复包」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿。写入前还能对比逐段采纳；在正文里选中一段可以「扩写 / 压缩 / 改写 / 去 AI 腔」；右上角「历史」可随时恢复旧稿。</li>
+        <li><b>档案与一致性</b>：档案页右上角「档案总览」把地点、势力、物品能力、人物关系、伏笔、时间线整理成表单，改完直接写回 Markdown；「一致性检查」会提醒过期伏笔、人物状态落后和缺少摘要卡的章节。</li>
       </ol>
       <div class="help-note"><b>稿子在哪里？</b> 全部存在这台电脑的「我的书架」文件夹里，一篇篇都是普通文本，换电脑直接拷走就能接着写。</div>
       <div class="modal-actions help-actions">
@@ -2715,6 +2823,12 @@
       if (e.target.closest('#completeBtn')) completeChapter();
       else if (e.target.closest('#renameBtn')) showRenameModal();
       else if (e.target.closest('#historyBtn')) showHistory();
+      else if (e.target.closest('#archiveOverviewBtn')) showArchiveOverview();
+      else if (e.target.closest('#consistencyBtn')) showConsistency();
+    });
+    $('#assistant').addEventListener('click', (e) => {
+      const qb = e.target.closest('.quick-btn');
+      if (qb && qb.dataset.kind) setAsstKind(qb.dataset.kind);
     });
 
     const ed = $('#editor');
@@ -2816,7 +2930,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

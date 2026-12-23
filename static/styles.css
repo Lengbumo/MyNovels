@@ -974,3 +974,37 @@ h1, h2, h3, p { margin: 0; }
   .diff-actions .left-actions { justify-content: space-between; }
   .hist-row { flex-direction: column; align-items: flex-start; }
 }
+
+/* =====================================================================
+   M3：更多写作任务 / 档案总览 / 一致性检查
+   ===================================================================== */
+.quick-acts { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.quick-label { font-size: 11px; color: var(--ink-3); letter-spacing: .1em; margin-right: 2px; }
+.quick-btn {
+  border: 1px dashed var(--line-strong); background: transparent; color: var(--ink-2);
+  border-radius: 7px; padding: 4px 8px; font-size: 11.5px; cursor: pointer;
+}
+.quick-btn:hover { color: var(--ink); border-color: var(--accent); }
+.quick-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+.modal-card.modal-card-arch { width: min(860px, calc(100vw - 32px)); }
+.modal-card.modal-card-cons { width: min(560px, calc(100vw - 32px)); }
+.arch-body { max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding-right: 4px; }
+.arch-src h4 { font-size: 12px; letter-spacing: .12em; color: var(--ink-3); margin-bottom: 8px; }
+.arch-card { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); padding: 10px 12px; margin-bottom: 10px; }
+.arch-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.arch-card-head h3 { font-size: 14px; font-weight: 600; color: var(--ink); }
+.tbl-wrap { overflow-x: auto; }
+.arch-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.arch-table th { text-align: left; font-weight: 600; color: var(--ink-3); padding: 5px 4px; white-space: nowrap; }
+.arch-table td { padding: 3px 3px; vertical-align: middle; }
+.arch-table td.tbl-op { width: 1%; white-space: nowrap; }
+.tbl-input {
+  width: 100%; min-width: 68px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--paper); color: var(--ink); font-size: 12.5px; padding: 5px 7px; outline: none;
+}
+.tbl-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.cons-list { display: flex; flex-direction: column; gap: 8px; }
+.cons-item { font-size: 13px; line-height: 1.7; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); }
+.cons-item.is-warn { border-color: rgba(178, 58, 44, .35); background: rgba(178, 58, 44, .07); color: var(--seal); }
+.cons-item.is-ok { border-color: rgba(47, 82, 69, .3); background: var(--accent-soft); color: var(--accent); }

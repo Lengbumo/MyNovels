@@ -11,6 +11,7 @@ MODE_ALIASES = {
     "continue": "draft",
     "polish": "revision",
     "rewrite": "revision",
+    "summary": "archive",
 }
 
 MODE_SPECS = {

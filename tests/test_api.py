@@ -125,7 +125,7 @@ class ApiTests(unittest.TestCase):
         code, data = self.request("GET", f"/api/books/{q}")
         self.assertEqual(code, 200)
         book = data["book"]
-        self.assertEqual(len(book["core"]), 5)
+        self.assertEqual(len(book["core"]), 6)
         path = "00-总纲与世界观.md"
         code, data = self.request("GET", f"/api/books/{q}/file?path=" + urllib.parse.quote(path))
         self.assertEqual(code, 200)
@@ -537,6 +537,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(code, 200)
         code, data = self.request("GET", f"/api/tasks?book={q}")
         self.assertTrue(data["items"][0]["accepted"])
+
+    def test_m3_archive_table_consistency_and_summary_over_http(self):
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+        code, arch = self.request("GET", f"/api/books/{q}/archive")
+        self.assertEqual(code, 200, arch)
+        headings = [t["heading"] for s in arch["sources"] for t in s["tables"]]
+        self.assertIn("关键地点", headings)
+        self.assertIn("人物关系", headings)
+        code, res = self.request("POST", f"/api/books/{q}/table-row", {
+            "path": "01-人物状态卡.md", "heading": "人物关系", "row": None,
+            "cells": ["林砚", "沈灯", "旧识", "信任", "同查灯会案", "第 1 章"],
+        })
+        self.assertEqual(code, 200, res)
+        self.assertIn("林砚", res["doc"]["body"])
+        tables = [t for s in res["archive"]["sources"] for t in s["tables"] if t["heading"] == "人物关系"]
+        self.assertTrue(any("林砚" in row for row in tables[0]["rows"]))
+        code, data = self.request("POST", f"/api/books/{q}/chapters", {"title": "雾起西市"})
+        doc = data["doc"]
+        raw = doc["prefix"] + doc["heading"] + "\n\n正文内容。\n"
+        self.request("PUT", f"/api/books/{q}/file", {"path": doc["path"], "text": raw, "base_version": doc["version"]})
+        code, data = self.request("POST", f"/api/books/{q}/apply", {
+            "kind": "summary", "path": doc["path"], "text": "核心事件：雾起。",
+        })
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data["result"]["path"], "06-章节摘要.md")
+        self.assertIn("第 1 章 雾起西市", data["result"]["body"])
+        code, cons = self.request("GET", f"/api/books/{q}/consistency")
+        self.assertEqual(code, 200, cons)
+        self.assertIn("issues", cons)
+        self.assertEqual(cons["issues"][0]["kind"], "ok")
 
     def test_unknown_book_404_and_bad_json_400(self):
         code, data = self.request("GET", "/api/books/" + urllib.parse.quote("不存在的书"))
