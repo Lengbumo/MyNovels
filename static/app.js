@@ -3614,6 +3614,10 @@
         <button type="button" class="link-btn" id="ideaCopyPlan">复制策划写作包</button>
       </div>
       <p class="idea-status" id="ideaStatus">AI 会使用「AI 设置」里选好的来源；没有可用 AI 时用「复制写作包」去网页 AI 粘贴发送。</p>
+      <details class="idea-think" id="ideaThinkBox" hidden>
+        <summary>思考摘要（只显示模型公开返回的推理内容）</summary>
+        <pre class="idea-think-text" id="ideaThink"></pre>
+      </details>
       <label class="field-label" for="ideaResult">灵感方向 / 策划案（可以先改再建书）</label>
       <textarea id="ideaResult" class="bk-note idea-result" rows="9" placeholder="这里会显示 AI 生成的灵感方向或策划案，你也可以直接粘贴自己写好的内容。"></textarea>
       <div class="modal-actions">
@@ -3653,24 +3657,63 @@
         const f = readForm();
         const idea = ideaForKind(kind);
         if (!f.idea && !resultEl.value.trim()) { toast('先写下一句话灵感', { type: 'error' }); return; }
-        setBusy(true, kind === 'inspiration' ? '正在生成灵感方向，请稍候…' : '正在展开策划案，请稍候…');
-        let live = '';
+        const thinkBox = root.querySelector('#ideaThinkBox');
+        const thinkEl = root.querySelector('#ideaThink');
+        const label = kind === 'inspiration' ? '灵感方向' : '策划案';
+        const startedAt = Date.now();
+        let baseStatus = `正在生成${label}…`;
+        let live = '', liveThink = '';
+        const paintStatus = () => {
+          const sec = Math.round((Date.now() - startedAt) / 1000);
+          statusEl.textContent = `${baseStatus}（已用 ${sec} 秒）`;
+        };
+        setBusy(true);
+        paintStatus();
+        const tick = setInterval(paintStatus, 1000);
+        resultEl.value = '';
+        if (thinkBox) thinkBox.hidden = true;
+        if (thinkEl) thinkEl.textContent = '';
         try {
           const final = await streamIdeaRequest(
             { kind, idea, title: f.title, genre: f.genre, extra: f.extra },
             (ev) => {
-              if (ev.type === 'status' && ev.message) statusEl.textContent = ev.message;
-              else if (ev.type === 'output' && ev.text) { live += ev.text; resultEl.value = live; resultEl.scrollTop = resultEl.scrollHeight; }
+              if (ev.type === 'status') {
+                if (ev.message) { baseStatus = ev.message; paintStatus(); }
+              } else if (ev.type === 'thinking') {
+                const delta = ev.delta || ev.text || '';
+                if (!delta) return;
+                liveThink += delta;
+                if (thinkEl) thinkEl.textContent = liveThink;
+                if (thinkBox) thinkBox.hidden = false;
+                if (thinkEl) thinkEl.scrollTop = thinkEl.scrollHeight;
+              } else if (ev.type === 'output') {
+                const delta = ev.delta || ev.text || '';
+                if (!delta) return;
+                live += delta;
+                resultEl.value = live;
+                resultEl.scrollTop = resultEl.scrollHeight;
+                baseStatus = `正在生成${label}…`;
+                paintStatus();
+              } else if (ev.type === 'usage') {
+                const tok = ev.usage && (ev.usage.total_tokens || ev.usage.completion_tokens);
+                if (tok) baseStatus = `正在生成${label}… 已收到 ${tok} tokens`;
+              }
             },
           );
+          clearInterval(tick);
           const text = (final && final.text) ? final.text : live;
-          resultEl.value = text.trim();
+          const think = (final && final.thinking) ? final.thinking : liveThink;
+          if (think && thinkEl) { thinkEl.textContent = think; if (thinkBox) thinkBox.hidden = false; }
+          resultEl.value = (text || '').trim();
+          if (!(text || '').trim()) throw new Error('AI 没有返回正文内容，请检查模型名称或服务商是否支持流式对话。');
+          const sec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
           statusEl.textContent = kind === 'inspiration'
-            ? `灵感方向生成完成（${text.trim().length} 字）。满意就点「② 展开成策划案」，不满意可以再生成一次。`
-            : `策划案生成完成（${text.trim().length} 字）。可以直接修改，然后点右下角「用这份内容新建一本书」。`;
+            ? `灵感方向生成完成（${resultEl.value.length} 字，用时 ${sec} 秒）。满意就点「② 展开成策划案」，不满意可以再生成一次。`
+            : `策划案生成完成（${resultEl.value.length} 字，用时 ${sec} 秒）。可以直接修改，然后点右下角「用这份内容新建一本书」。`;
           setBusy(false);
         } catch (e) {
-          statusEl.textContent = e.message || '生成失败';
+          clearInterval(tick);
+          statusEl.textContent = '生成失败：' + (e.message || '未知原因');
           setBusy(false);
           toast(e.message || '生成失败', { type: 'error' });
         }
