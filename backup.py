@@ -64,17 +64,22 @@ def _library_files():
     return out
 
 
-def create_library_backup(note=""):
+AUTO_KEEP = 7
+AUTO_SUFFIX = "-auto"
+
+
+def create_library_backup(note="", auto=False):
     """把整个「我的书架」打包成一个 zip，写进整库备份目录。"""
     core.ensure_dirs()
     bdir = backup_dir()
     bdir.mkdir(parents=True, exist_ok=True)
     files = _library_files()
     stamp = _now().strftime("%Y%m%d-%H%M%S")
-    name = f"mynovels-backup-{stamp}.zip"
+    tag = AUTO_SUFFIX if auto else ""
+    name = f"mynovels-backup-{stamp}{tag}.zip"
     n = 1
     while (bdir / name).exists():
-        name = f"mynovels-backup-{stamp}-{n}.zip"
+        name = f"mynovels-backup-{stamp}-{n}{tag}.zip"
         n += 1
     dest = bdir / name
     entries = []
@@ -124,6 +129,7 @@ def _backup_meta(path: Path, manifest=None, sha=None):
         "file_count": manifest.get("file_count", 0),
         "total_bytes": manifest.get("total_bytes", 0),
         "books": manifest.get("books", []),
+        "auto": path.name.endswith(AUTO_SUFFIX + ".zip"),
         "sha256": sha or "",
     }
 
@@ -237,6 +243,45 @@ def list_library_backups():
         items.append(_backup_meta(f))
     items.sort(key=lambda x: x["created_at"], reverse=True)
     return items
+
+
+def _auto_backups():
+    bdir = backup_dir()
+    if not bdir.is_dir():
+        return []
+    out = []
+    for f in bdir.iterdir():
+        if f.is_file() and f.name.startswith("mynovels-backup-") and f.name.endswith(AUTO_SUFFIX + ".zip"):
+            out.append(f)
+    out.sort(key=lambda p: p.name)
+    return out
+
+
+def last_auto_backup_name():
+    autos = _auto_backups()
+    return autos[-1].name if autos else ""
+
+
+def maybe_daily_backup():
+    """当天第一次调用时做一份自动整库备份；自动备份只保留最近 AUTO_KEEP 份。"""
+    core.ensure_dirs()
+    today = _now().strftime("%Y%m%d")
+    bdir = backup_dir()
+    bdir.mkdir(parents=True, exist_ok=True)
+    for f in _auto_backups():
+        if f.name.startswith(f"mynovels-backup-{today}-"):
+            return None
+    try:
+        meta = create_library_backup("每日自动备份", auto=True)
+    except OSError:
+        return None
+    autos = _auto_backups()
+    for old in autos[:-AUTO_KEEP]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return meta
 
 
 def get_backup_path(name):

@@ -86,6 +86,8 @@ def _cancel_ai_run(run_id):
 
 
 TASK_LOG_PATH = BASE_DIR / ".runtime" / "ai-tasks.json"
+_LAST_AUTO_BACKUP_CHECK = 0.0
+_AUTO_BACKUP_LOCK = threading.Lock()
 _TASK_LOG_LOCK = threading.Lock()
 TASK_LOG_LIMIT = 500
 
@@ -141,6 +143,23 @@ def _list_tasks(book=None, limit=30):
     except (TypeError, ValueError):
         limit = 30
     return list(reversed(items))[:limit]
+
+
+def _maybe_auto_backup():
+    """每天第一次打开时自动整库备份一次（进程内每小时最多检查一次，失败静默）。"""
+    global _LAST_AUTO_BACKUP_CHECK
+    now = time.monotonic()
+    if now - _LAST_AUTO_BACKUP_CHECK < 3600:
+        return None
+    if not _AUTO_BACKUP_LOCK.acquire(blocking=False):
+        return None
+    try:
+        _LAST_AUTO_BACKUP_CHECK = now
+        return backup.maybe_daily_backup()
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        _AUTO_BACKUP_LOCK.release()
 
 
 def ai_status():
@@ -389,15 +408,23 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[1] == "health" and method == "GET":
             return self._json({"ok": True, "app": APP_ID, "name": APP_NAME, "subtitle": APP_SUBTITLE, "version": APP_VERSION})
         if len(parts) == 2 and parts[1] == "bootstrap" and method == "GET":
+            _maybe_auto_backup()
             books = core.list_books()
-            return self._json({"books": books, "ai": ai_status(), "version": APP_VERSION, "first_run": not books})
+            return self._json({
+                "books": books, "ai": ai_status(), "version": APP_VERSION,
+                "first_run": not books, "auto_backup": backup.last_auto_backup_name(),
+            })
         if len(parts) == 2 and parts[1] == "tasks" and method == "GET":
             book = (query.get("book") or [""])[0] or None
             limit = (query.get("limit") or ["30"])[0]
             return self._json({"items": _list_tasks(book, limit)})
         if len(parts) == 2 and parts[1] == "backup":
             if method == "GET":
-                return self._json({"items": backup.list_library_backups()})
+                return self._json({
+                    "items": backup.list_library_backups(),
+                    "auto_daily": True, "auto_keep": backup.AUTO_KEEP,
+                    "last_auto": backup.last_auto_backup_name(),
+                })
             if method == "POST":
                 data = self._read_json()
                 created = backup.create_library_backup(data.get("note", ""))

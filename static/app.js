@@ -3447,6 +3447,7 @@
 
     openModal(`<h2>备份与恢复</h2>
       <p class="modal-lede">整库备份会把「我的书架」里的所有作品打成一个 zip，存在本地的「整库备份」文件夹。换电脑时把 zip 拷过去，在这里上传恢复，就能接着写。</p>
+      <p class="hint bk-auto-hint">每日自动备份：已开启（每天第一次打开墨案时自动备份一次，自动备份只保留最近 7 份）</p>
       <div class="bk-new">
         <input id="bkNote" class="bk-note" maxlength="60" placeholder="给这次备份写个备注（可不填）">
         <button type="button" class="btn btn-primary" id="bkCreateBtn"><svg class="icon"><use href="#i-folder"/></svg>立即备份整库</button>

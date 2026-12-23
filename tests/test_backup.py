@@ -190,3 +190,35 @@ class BackupApiTests(BackupTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoBackupTests(BackupTestBase):
+    def test_maybe_daily_backup_once_per_day(self):
+        first = backup.maybe_daily_backup()
+        self.assertIsNotNone(first)
+        self.assertTrue(first["name"].endswith("-auto.zip"))
+        self.assertTrue(first["auto"])
+        second = backup.maybe_daily_backup()
+        self.assertIsNone(second)
+        self.assertEqual(backup.last_auto_backup_name(), first["name"])
+        autos = [b for b in backup.list_library_backups() if b.get("auto")]
+        self.assertEqual(len(autos), 1)
+        z = backup.get_backup_path(first["name"])
+        report = backup.verify_library_backup(z)
+        self.assertTrue(report["ok"], report["errors"])
+
+    def test_auto_backup_keeps_latest_seven(self):
+        backup.backup_dir().mkdir(parents=True, exist_ok=True)
+        for i in range(1, 9):
+            (backup.backup_dir() / f"mynovels-backup-2026010{i}-000000-auto.zip").write_bytes(b"x")
+        meta = backup.maybe_daily_backup()
+        self.assertIsNotNone(meta)
+        autos = sorted(p.name for p in backup.backup_dir().glob("*-auto.zip"))
+        self.assertEqual(len(autos), backup.AUTO_KEEP)
+        self.assertIn(meta["name"], autos)
+        self.assertNotIn("mynovels-backup-20260101-000000-auto.zip", autos)
+
+    def test_manual_backup_not_marked_auto(self):
+        meta = backup.create_library_backup("手动")
+        self.assertFalse(meta["auto"])
+        self.assertFalse(meta["name"].endswith("-auto.zip"))
