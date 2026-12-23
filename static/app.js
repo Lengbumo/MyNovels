@@ -3872,6 +3872,57 @@
     } catch (e) { toast(e.message, { type: 'error' }); }
   }
 
+  function _maskPath(text) {
+    return String(text || '')
+      .replace(/\/Users\/[^\/\s]+/g, '~')
+      .replace(/[A-Za-z]:\\Users\\[^\\\s]+/g, '~')
+      .replace(/\/home\/[^\/\s]+/g, '~');
+  }
+
+  async function showFeedback() {
+    openModal(`<h2>问题反馈</h2>
+      <p class="modal-lede">把遇到的问题或想要的功能写下来，点「复制反馈内容」；复制的内容会自动附带版本、系统与诊断摘要——<b>不会包含 API Key 和书稿正文</b>。</p>
+      <label class="field-label" for="feedbackText">问题或建议</label>
+      <textarea id="feedbackText" class="bk-note idea-result" rows="5" placeholder="例如：点「续写」后一直显示等待模型响应；或者：希望增加每日字数目标。"></textarea>
+      <p class="idea-status" id="feedbackStatus">反馈内容会复制到剪贴板，你可以粘贴发给作者（邮箱 / 用户群 / 反馈表单）。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>关闭</button>
+        <button type="button" class="btn btn-primary" id="feedbackCopyBtn"><svg class="icon"><use href="#i-copy"/></svg>复制反馈内容</button>
+      </div>`, (root) => {
+      const statusEl = root.querySelector('#feedbackStatus');
+      root.querySelector('#feedbackCopyBtn').addEventListener('click', async () => {
+        const text = (root.querySelector('#feedbackText').value || '').trim();
+        if (!text) { toast('先写一点问题描述', { type: 'error' }); root.querySelector('#feedbackText').focus(); return; }
+        let diag = null;
+        try { diag = await api('/api/diagnostics'); } catch (e) { /* 忽略，仍然可以复制文字 */ }
+        const lines = ['【墨案 · 问题反馈】', '', '问题描述：', text, ''];
+        if (diag) {
+          lines.push(`版本：${diag.app} v${diag.version}`);
+          lines.push(`系统：${_maskPath(diag.platform)} · Python ${diag.python}`);
+          const failed = (diag.checks || []).filter(c => !c.ok);
+          lines.push(`诊断：${(diag.checks || []).length - failed.length}/${(diag.checks || []).length} 项通过` + (failed.length ? '；未通过：' + failed.map(c => c.name).join('、') : ''));
+          lines.push('检查明细：');
+          for (const c of (diag.checks || [])) {
+            lines.push(`- [${c.ok ? '通过' : '失败'}] ${c.name}${c.ok ? '' : '：' + _maskPath(c.detail)}`);
+          }
+        } else {
+          lines.push(`版本：v${(state.ai && state.ai.version) || ''}`);
+        }
+        lines.push('', '（以上为自动附带信息，不含密钥与书稿正文。）');
+        const payload = lines.join('\n');
+        try {
+          await copyText(payload);
+          statusEl.textContent = '已复制反馈内容，粘贴发给作者即可。';
+          toast('已复制反馈内容');
+        } catch (e) {
+          root.querySelector('#feedbackText').value = payload;
+          statusEl.textContent = '没能自动复制，已把反馈内容填进上面的文本框，请手动全选复制。';
+          toast('请手动全选复制', { type: 'error' });
+        }
+      });
+    }, { className: 'modal-card-feedback', focusFirst: false });
+  }
+
   async function checkUpdate() {
     let data;
     try { data = await api('/api/update-check'); }
@@ -3947,6 +3998,7 @@
           <button type="button" class="btn btn-ghost btn-sm" id="helpSampleBtn"><svg class="icon"><use href="#i-book"/></svg>示例项目</button>
           <button type="button" class="btn btn-ghost btn-sm" id="diagnosticsBtn">诊断工具</button>
           <button type="button" class="btn btn-ghost btn-sm" id="checkUpdateBtn">检查更新</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="feedbackBtn">问题反馈</button>
           <button type="button" class="btn btn-ghost btn-sm" id="shutdownBtn">退出写作台</button>
         </div>
         <button type="button" class="btn btn-primary btn-sm" data-close>知道了</button>
@@ -3957,6 +4009,7 @@
       root.querySelector('#helpSampleBtn').addEventListener('click', createSampleBook);
       root.querySelector('#diagnosticsBtn').addEventListener('click', showDiagnostics);
       root.querySelector('#checkUpdateBtn').addEventListener('click', checkUpdate);
+      root.querySelector('#feedbackBtn').addEventListener('click', showFeedback);
       root.querySelector('#shutdownBtn').addEventListener('click', () => {
         openModal(`<h2>要退出写作台了吗？</h2>
           <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「墨案」就能接着写。</p>
@@ -4173,7 +4226,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate, showTrash, checkUpdate };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate, showTrash, checkUpdate, showFeedback };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
