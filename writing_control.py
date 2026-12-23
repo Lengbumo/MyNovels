@@ -10,6 +10,7 @@ PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 MODE_ALIASES = {
     "continue": "draft",
     "polish": "revision",
+    "rewrite": "revision",
 }
 
 MODE_SPECS = {

@@ -125,10 +125,24 @@
       <button class="icon-btn icon-btn-sm" id="asstClose" title="收起写作助手"><svg class="icon"><use href="#i-close"/></svg></button>
     </div>
     <div class="asst-body">
-      <div class="seg" role="tablist" aria-label="选择要 AI 帮你做什么">
+      <div class="seg seg-4" role="tablist" aria-label="选择要 AI 帮你做什么">
         <button type="button" role="tab" data-kind="outline" class="on">出细纲</button>
-        <button type="button" role="tab" data-kind="continue">续写本章</button>
-        <button type="button" role="tab" data-kind="polish">润色本章</button>
+        <button type="button" role="tab" data-kind="continue">续写</button>
+        <button type="button" role="tab" data-kind="polish">润色</button>
+        <button type="button" role="tab" data-kind="review">审稿</button>
+      </div>
+      <div class="sel-bar" id="selectionBar" hidden>
+        <span class="sel-info" id="selectionInfo">已选 0 字</span>
+        <div class="sel-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="expand">扩写</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="compress">压缩</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="rewrite">改写</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="deai">去 AI 腔</button>
+        </div>
+      </div>
+      <div class="rewrite-notice" id="rewriteNotice" hidden>
+        <span id="rewriteText"></span>
+        <button type="button" class="link-btn" id="rewriteCancel">取消选区改写</button>
       </div>
       <label class="field-label" for="extraNote">这次想特别交代的（可不填）</label>
 
@@ -162,6 +176,7 @@
           <button type="button" class="btn btn-soft ai-run-btn" id="runAiBtn"><svg class="icon"><use href="#i-spark"/></svg><span id="runAiText">让 AI 直接写</span></button>
         </div>
         <p class="hint" id="localAiHint">写作包会自动带入创作总控规则，结果先放进上面的框里。</p>
+        <button type="button" class="link-btn task-log-link" id="taskLogBtn">最近写作记录</button>
       </div>
     </div>
   </aside>

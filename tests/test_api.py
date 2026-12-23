@@ -28,6 +28,8 @@ class ApiTests(unittest.TestCase):
         core.ensure_dirs()
         self._ai_orig = appmod.ai_config.CONFIG_PATH
         appmod.ai_config.CONFIG_PATH = base / "ai-config.json"
+        self._task_orig = appmod.TASK_LOG_PATH
+        appmod.TASK_LOG_PATH = base / "ai-tasks.json"
         self.server = appmod.ThreadingHTTPServer(("127.0.0.1", 0), appmod.Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -39,6 +41,7 @@ class ApiTests(unittest.TestCase):
         self.thread.join(timeout=2)
         core.LIB_DIR, core.TRASH_DIR, core.BACKUP_DIR = self._orig
         appmod.ai_config.CONFIG_PATH = self._ai_orig
+        appmod.TASK_LOG_PATH = self._task_orig
         self._tmp.cleanup()
 
     # ---------- helpers ----------
@@ -453,6 +456,87 @@ class ApiTests(unittest.TestCase):
         with patch.object(appmod.os, "name", "nt"), patch.object(appmod.sys, "platform", "win32"), patch.object(appmod.os, "startfile", fake, create=True):
             appmod.open_browser("http://127.0.0.1:8765/")
         fake.assert_called_once_with("http://127.0.0.1:8765/")
+
+    def test_preview_history_and_rewrite_over_http(self):
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+        code, data = self.request("POST", f"/api/books/{q}/chapters", {"title": "雾起西市"})
+        doc = data["doc"]
+        raw = doc["prefix"] + doc["heading"] + "\n\n第一段原文。\n\n第二段原文。\n"
+        code, saved = self.request("PUT", f"/api/books/{q}/file", {"path": doc["path"], "text": raw, "base_version": doc["version"]})
+        self.assertEqual(code, 200)
+        code, prev = self.request("POST", f"/api/books/{q}/preview", {
+            "kind": "polish", "path": doc["path"], "text": "第一段原文。\n\n第二段改过了。",
+        })
+        self.assertEqual(code, 200, prev)
+        self.assertGreaterEqual(prev["stats"]["changed"], 1)
+        code, generic = self.request("POST", f"/api/books/{q}/preview", {
+            "old_text": "甲。\n\n乙。", "new_text": "甲。\n\n丙。",
+        })
+        self.assertEqual(code, 200, generic)
+        self.assertEqual(generic["blocks"][1]["op"], "change")
+        code, res = self.request("POST", f"/api/books/{q}/apply", {
+            "kind": "rewrite", "path": doc["path"], "text": "改写后的第二段。", "target": "第二段原文。",
+        })
+        self.assertEqual(code, 200, res)
+        self.assertIn("改写后的第二段。", res["result"]["body"])
+        self.assertIn("第一段原文。", res["result"]["body"])
+        code, his = self.request("GET", f"/api/books/{q}/history?path=" + urllib.parse.quote(doc["path"]))
+        self.assertEqual(code, 200, his)
+        self.assertGreaterEqual(len(his["items"]), 2)
+        snap = his["items"][0]["name"]
+        code, item = self.request(
+            "GET",
+            f"/api/books/{q}/history-item?path=" + urllib.parse.quote(doc["path"]) + "&name=" + urllib.parse.quote(snap),
+        )
+        self.assertEqual(code, 200, item)
+        self.assertIn("text", item)
+        code, rest = self.request("POST", f"/api/books/{q}/history/restore", {"path": doc["path"], "name": snap})
+        self.assertEqual(code, 200, rest)
+        self.assertIn("prev_text", rest["result"])
+
+    def test_review_endpoint_saves_to_progress(self):
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+        code, data = self.request("POST", f"/api/books/{q}/chapters", {"title": "雾起西市"})
+        doc = data["doc"]
+        raw = doc["prefix"] + doc["heading"] + "\n\n第一节写好的正文。\n"
+        self.request("PUT", f"/api/books/{q}/file", {"path": doc["path"], "text": raw, "base_version": doc["version"]})
+        code, data = self.request("POST", f"/api/books/{q}/apply", {
+            "kind": "review", "path": doc["path"], "text": "P1 节奏：第二段可以更紧。",
+        })
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data["result"]["path"], "03-当前进度.md")
+        self.assertIn("AI 审稿意见（第 1 章）", data["result"]["body"])
+
+    def test_tasks_endpoint_records_and_marks_accepted(self):
+        from unittest.mock import patch
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+
+        def fake_stream(engine, prompt, cwd, on_event, timeout=600, cancel=None):
+            on_event({"type": "output", "delta": "一段细纲"})
+            return {"text": "一段细纲", "thinking": "", "usage": {"total_tokens": 12}}
+
+        with patch.object(appmod.engines, "status", return_value=self.AI_FAKE), \
+             patch.object(appmod.engines, "stream_engine", side_effect=fake_stream):
+            code, events = self.stream_request(
+                f"/api/books/{q}/ai/stream",
+                {"kind": "outline", "path": None, "engine": "codex", "run_id": "run-task-1"},
+            )
+        self.assertEqual(code, 200, events)
+        code, data = self.request("GET", f"/api/tasks?book={q}")
+        self.assertEqual(code, 200, data)
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["id"], "run-task-1")
+        self.assertFalse(data["items"][0]["accepted"])
+        self.assertEqual(data["items"][0]["chars"], 4)
+        code, _ = self.request("POST", f"/api/books/{q}/apply", {
+            "kind": "outline", "path": None, "text": "细纲", "run_id": "run-task-1",
+        })
+        self.assertEqual(code, 200)
+        code, data = self.request("GET", f"/api/tasks?book={q}")
+        self.assertTrue(data["items"][0]["accepted"])
 
     def test_unknown_book_404_and_bad_json_400(self):
         code, data = self.request("GET", "/api/books/" + urllib.parse.quote("不存在的书"))

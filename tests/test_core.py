@@ -363,5 +363,126 @@ class ApplyTests(CoreTestBase):
         self.assertEqual(before, after)
 
 
+class PreviewTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n第一段原文。\n\n第二段原文。\n"
+        self.cur = core.write_doc("测试之书", self.ch["path"], raw, base_version=self.ch["version"])
+
+    def test_paragraph_diff_marks_changed_block(self):
+        blocks = core.paragraph_diff("第一段。\n\n第二段原文。", "第一段。\n\n第二段改过了。")
+        self.assertEqual(blocks[0], {"op": "equal", "text": "第一段。"})
+        self.assertEqual(blocks[1]["op"], "change")
+        self.assertEqual(blocks[1]["old"], ["第二段原文。"])
+        self.assertEqual(blocks[1]["new"], ["第二段改过了。"])
+
+    def test_polish_preview_returns_change_blocks_and_stats(self):
+        reply = "第一段原文。\n\n第二段改过了，节奏更快。"
+        prev = core.build_change_preview("测试之书", "polish", self.ch["path"], reply)
+        self.assertEqual(prev["kind"], "polish")
+        self.assertGreaterEqual(prev["stats"]["changed"], 1)
+        ops = [b["op"] for b in prev["blocks"]]
+        self.assertIn("change", ops)
+        self.assertIn("第二段改过了", prev["new_body"])
+
+    def test_continue_preview_splits_new_paragraphs(self):
+        prev = core.build_change_preview("测试之书", "continue", self.ch["path"], "新增一。\n\n新增二。")
+        inserts = [b for b in prev["blocks"] if b["op"] == "insert"]
+        self.assertEqual([b["text"] for b in inserts], ["新增一。", "新增二。"])
+        self.assertEqual(prev["blocks"][0]["op"], "equal")
+        self.assertIn("新增二", prev["new_body"])
+
+    def test_preview_rejects_empty_and_non_chapter(self):
+        with self.assertRaises(core.UserError):
+            core.build_change_preview("测试之书", "polish", self.ch["path"], "  ")
+        with self.assertRaises(core.UserError):
+            core.build_change_preview("测试之书", "polish", "00-总纲与世界观.md", "x")
+
+
+class RewriteAndReviewTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n第一段原文。\n\n第二段原文。\n"
+        self.cur = core.write_doc("测试之书", self.ch["path"], raw, base_version=self.ch["version"])
+
+    def test_rewrite_pack_contains_selection_and_action(self):
+        pack = core.build_writing_pack(
+            "测试之书", "rewrite", path=self.ch["path"], selection="第一段原文。", action="expand"
+        )
+        self.assertIn("改写选中片段", pack["pack"])
+        self.assertIn("扩写", pack["pack"])
+        self.assertIn("第一段原文。", pack["pack"])
+        labels = [s["label"] for s in pack["sources"]]
+        self.assertIn("创作总控·修改模式", labels)
+
+    def test_rewrite_apply_replaces_target_only(self):
+        res = core.apply_generation(
+            "测试之书", "rewrite", self.ch["path"], "改写后的第一段。", target="第一段原文。"
+        )
+        self.assertIn("改写后的第一段。", res["body"])
+        self.assertNotIn("第一段原文。", res["body"])
+        self.assertIn("第二段原文。", res["body"])
+
+    def test_rewrite_apply_missing_target_rejected(self):
+        with self.assertRaises(core.UserError):
+            core.apply_generation("测试之书", "rewrite", self.ch["path"], "x", target="不存在的原文")
+
+    def test_review_pack_uses_review_modules_and_chapter_body(self):
+        pack = core.build_writing_pack("测试之书", "review", path=self.ch["path"])
+        self.assertIn("## 6. 复盘模式", pack["pack"])
+        self.assertIn("## A. 审稿模块", pack["pack"])
+        self.assertIn("第一段原文。", pack["pack"])
+        labels = [s["label"] for s in pack["sources"]]
+        self.assertIn("创作总控·审稿", labels)
+
+    def test_review_apply_saves_to_progress_and_keeps_outline(self):
+        core.apply_generation("测试之书", "outline", None, "细纲第一版")
+        res = core.apply_generation("测试之书", "review", self.ch["path"], "P1 问题：节奏偏慢")
+        self.assertEqual(res["path"], "03-当前进度.md")
+        self.assertIn("AI 审稿意见（第 1 章）", res["body"])
+        self.assertIn("细纲第一版", res["body"])
+        res2 = core.apply_generation("测试之书", "review", self.ch["path"], "第二版审稿意见")
+        self.assertIn("第二版审稿意见", res2["body"])
+        self.assertNotIn("节奏偏慢", res2["body"])
+        self.assertIn("细纲第一版", res2["body"])
+
+
+class HistoryTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch = core.create_chapter("测试之书", "雾起西市")
+        base = self.ch["prefix"] + self.ch["heading"] + "\n\n"
+        self.v1 = core.write_doc("测试之书", self.ch["path"], base + "第一版正文。\n", base_version=self.ch["version"])
+        self.v2 = core.write_doc("测试之书", self.ch["path"], base + "第二版正文。\n", base_version=self.v1["version"])
+        self.v3 = core.write_doc("测试之书", self.ch["path"], base + "第三版正文。\n", base_version=self.v2["version"])
+
+    def test_list_read_and_restore_history(self):
+        items = core.list_history("测试之书", self.ch["path"])
+        self.assertEqual(len(items), 3)
+        self.assertTrue(items[0]["time"].startswith("20"))
+        latest = core.read_history("测试之书", self.ch["path"], items[0]["name"])
+        self.assertIn("第二版正文", latest["text"])
+        first_edit = core.read_history("测试之书", self.ch["path"], items[1]["name"])
+        self.assertIn("第一版正文", first_edit["text"])
+        res = core.restore_history("测试之书", self.ch["path"], items[1]["name"])
+        self.assertIn("第一版正文", res["body"])
+        self.assertIn("第三版正文", res["prev_text"])
+
+    def test_history_rejects_bad_name_and_missing(self):
+        with self.assertRaises(core.UserError):
+            core.read_history("测试之书", self.ch["path"], "../x.md")
+        with self.assertRaises(core.NotFound):
+            core.read_history("测试之书", self.ch["path"], "nostamp.md")
+
+    def test_history_empty_for_new_doc(self):
+        self.make_book("另一本书")
+        self.assertEqual(core.list_history("另一本书", "00-总纲与世界观.md"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -133,6 +133,9 @@
     aiEngine: null,
     lastPack: null,
     lastApply: null,
+    lastRun: null,
+    rewrite: null,
+    selection: null,
     outlineHeadings: [],
     outlineTimer: null,
     assistant: {
@@ -154,7 +157,10 @@
     outline: { apply: '存进《当前进度》' },
     continue: { apply: '追加到本章末尾' },
     polish: { apply: '替换本章正文' },
+    review: { apply: '存进《当前进度》' },
   };
+  const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔' };
+  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写' };
 
   // ------------------------------------------------------------------
   // 书架
@@ -337,13 +343,14 @@
       $('#docKind').textContent = `第 ${pad2(num)} 章 · ${status}`;
       $('#docTitle').textContent = title;
       actions.innerHTML = `
+        <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="renameBtn"><svg class="icon"><use href="#i-pencil"/></svg><span class="long-label">改标题</span></button>
         <button type="button" class="btn ${status === '定稿' ? 'btn-ghost' : 'btn-primary'} btn-sm" id="completeBtn" ${status === '定稿' ? 'disabled' : ''}><svg class="icon"><use href="#i-check"/></svg>${status === '定稿' ? '已定稿' : '完成本章'}</button>`;
     } else {
       const core = state.book.core.find(c => c.path === doc.path);
       $('#docKind').textContent = '书稿档案 · 直接改字就行';
       $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
-      actions.innerHTML = '';
+      actions.innerHTML = '<button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>';
     }
   }
 
@@ -363,6 +370,10 @@
       tb.hidden = false;
       ed.hidden = true;
     }
+    state.selection = null;
+    const selBar = $('#selectionBar');
+    if (selBar) selBar.hidden = true;
+    updateRewriteNotice();
     updateDocOutline(true);
   }
 
@@ -1334,8 +1345,10 @@
   function setAsstKind(kind) {
     if (!ASSISTANT_COPY[kind]) return;
     state.assistant.kind = kind;
+    state.rewrite = null;
     $$('#assistant .seg button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
     $('#applyBtnText').textContent = ASSISTANT_COPY[kind].apply;
+    updateRewriteNotice();
     updateAssistantState();
   }
 
@@ -1739,13 +1752,168 @@
     } catch (e) { toast(e.message, { type: 'error' }); }
   }
 
-  async function performApply(reply) {
-    const kind = state.assistant.kind;
+  // ---------- 选区改写 ----------
+  function currentSelectionInfo() {
+    const ed = $('#editor');
+    if (!ed || ed.hidden || !state.doc || !state.doc.is_chapter) return null;
+    const start = ed.selectionStart || 0;
+    const end = ed.selectionEnd || 0;
+    if (start === end) return null;
+    const text = ed.value.slice(start, end).trim();
+    if (!text) return null;
+    return { path: state.doc.path, text };
+  }
+
+  function updateSelectionBar() {
+    const bar = $('#selectionBar');
+    if (!bar) return;
+    const info = currentSelectionInfo();
+    state.selection = info;
+    if (!info) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const el = $('#selectionInfo');
+    if (el) el.textContent = `已选 ${fmt(info.text.length)} 字`;
+  }
+
+  function updateRewriteNotice() {
+    const el = $('#rewriteNotice');
+    if (!el) return;
+    const rw = state.rewrite;
+    if (!rw || !state.doc || rw.path !== state.doc.path) { el.hidden = true; return; }
+    el.hidden = false;
+    const label = REWRITE_LABELS[rw.action] || '改写';
+    const tx = $('#rewriteText');
+    if (tx) tx.textContent = `选区改写（${label}）：将替换选中的 ${fmt(rw.text.length)} 字`;
+  }
+
+  function clearRewrite() {
+    state.rewrite = null;
+    updateRewriteNotice();
+  }
+
+  async function onRewriteAction(action) {
+    const info = currentSelectionInfo();
+    if (!info) { toast('请先在正文里选中要改写的一段', { type: 'error' }); return; }
+    if (state.assistant.busy) return;
+    state.rewrite = { path: info.path, text: info.text, action };
+    updateRewriteNotice();
+    const provider = currentAiProvider();
+    const payload = {
+      kind: 'rewrite', path: info.path, extra: $('#extraNote').value,
+      selection: info.text, action, engine: provider ? provider.id : '',
+    };
+    if (provider) {
+      if (state.dirty) await saveNow();
+      showAiRunModal(payload, provider);
+      return;
+    }
     try {
-      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/apply`, {
+      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, { method: 'POST', body: payload });
+      const ok = await copyText(data.pack);
+      toast(ok ? '改写写作包已复制：去 AI 里粘贴，再把结果贴回下面的框' : '没能自动复制，请检查剪贴板权限', ok ? {} : { type: 'error' });
+    } catch (e) { toast(e.message, { type: 'error' }); clearRewrite(); }
+  }
+
+  // ---------- 对比预览与段落采纳 ----------
+  function diffBlockHtml(block, idx) {
+    if (block.op === 'equal') {
+      return `<div class="diff-block is-equal"><div class="diff-text">${esc(block.text)}</div></div>`;
+    }
+    if (block.op === 'insert') {
+      return `<div class="diff-block is-insert" data-idx="${idx}">
+        <div class="diff-side diff-new"><span class="diff-tag">新增</span><div class="diff-text">${esc(block.text)}</div></div>
+        <label class="diff-toggle"><input type="checkbox" data-idx="${idx}" checked><span>采用这一段</span></label>
+      </div>`;
+    }
+    const oldHtml = (block.old || []).map(p => `<div class="diff-text">${esc(p)}</div>`).join('') || '<div class="diff-text diff-empty">（原文无此段）</div>';
+    const newHtml = (block.new || []).map(p => `<div class="diff-text">${esc(p)}</div>`).join('') || '<div class="diff-text diff-empty">（AI 删去了这一段）</div>';
+    return `<div class="diff-block is-change" data-idx="${idx}">
+      <div class="diff-side diff-old"><span class="diff-tag">原文</span>${oldHtml}</div>
+      <div class="diff-side diff-new"><span class="diff-tag">AI 稿</span>${newHtml}</div>
+      <label class="diff-toggle"><input type="checkbox" data-idx="${idx}" checked><span>采用 AI 修改</span></label>
+    </div>`;
+  }
+
+  async function showDiffPreview(kind, reply) {
+    let prev;
+    try {
+      prev = await api(`/api/books/${encodeURIComponent(state.book.name)}/preview`, {
         method: 'POST',
         body: { kind, path: state.doc ? state.doc.path : null, text: reply },
       });
+    } catch (e) { toast(e.message, { type: 'error' }); return; }
+    if (prev.stats.identical) { toast('这一稿和原文没有差异，不用替换'); return; }
+    const blocks = prev.blocks || [];
+    const kindWord = kind === 'polish' ? '润色' : '续写';
+    const bits = [];
+    if (prev.stats.changed) bits.push(`修改 ${prev.stats.changed} 处`);
+    if (prev.stats.inserted) bits.push(`新增 ${prev.stats.inserted} 段`);
+    if (prev.stats.removed) bits.push(`删去 ${prev.stats.removed} 段`);
+    const statText = bits.join('，') || '没有变化';
+
+    function collectChoices() {
+      const arr = blocks.map(b => b.op !== 'equal');
+      $$('.diff-toggle input', modalCard).forEach(inp => { arr[Number(inp.dataset.idx)] = inp.checked; });
+      return arr;
+    }
+    function compose(choices) {
+      if (kind === 'continue') {
+        return blocks.filter((b, i) => b.op === 'insert' && choices[i]).map(b => b.text).join('\n\n');
+      }
+      const parts = [];
+      blocks.forEach((b, i) => {
+        if (b.op === 'equal') { parts.push(b.text); return; }
+        if (b.op === 'change') {
+          if (choices[i]) {
+            if (b.new && b.new.length) parts.push(b.new.join('\n\n'));
+          } else if (b.old && b.old.length) {
+            parts.push(b.old.join('\n\n'));
+          }
+        } else if (b.op === 'insert' && choices[i]) {
+          parts.push(b.text);
+        }
+      });
+      return parts.join('\n\n');
+    }
+
+    openModal(`<h2>对比 AI 的${kindWord}</h2>
+      <p class="modal-lede">${esc(statText)}。默认全部采用；不想用的那一块取消勾选就行，确认后才会写进稿子。</p>
+      <div class="diff-list" id="diffList">${blocks.map((b, i) => diffBlockHtml(b, i)).join('')}</div>
+      <div class="modal-actions diff-actions">
+        <div class="left-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="diffAllBtn">全部采用</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="diffNoneBtn">全部保留原文</button>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close>先不用</button>
+        <button type="button" class="btn btn-primary" id="diffConfirm">确认用上</button>
+      </div>`, (root) => {
+      root.querySelector('#diffAllBtn').addEventListener('click', () => {
+        $$('.diff-toggle input', root).forEach(inp => { inp.checked = true; });
+      });
+      root.querySelector('#diffNoneBtn').addEventListener('click', () => {
+        $$('.diff-toggle input', root).forEach(inp => { inp.checked = false; });
+      });
+      root.querySelector('#diffConfirm').addEventListener('click', async () => {
+        const merged = compose(collectChoices());
+        if (kind === 'continue' && !merged.trim()) { toast('至少勾选一段再确认', { type: 'error' }); return; }
+        if (kind === 'polish' && merged.trim() === String(prev.old_body || '').trim()) {
+          toast('你保留了全部原文，没有需要应用的变化');
+          return;
+        }
+        closeModal();
+        await performApply(merged, { kind });
+      });
+    }, { className: 'modal-card-diff' });
+  }
+
+  async function performApply(reply, opts = {}) {
+    const kind = opts.kind || state.assistant.kind;
+    const target = opts.target || null;
+    try {
+      const body = { kind, path: state.doc ? state.doc.path : null, text: reply };
+      if (target) body.target = target;
+      if (state.lastRun && state.lastRun.kind === kind) body.run_id = state.lastRun.id;
+      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/apply`, { method: 'POST', body });
       const res = data.result;
       state.book = data.book;
       state.lastApply = { path: res.path, prev_text: res.prev_text, version: res.version };
@@ -1758,10 +1926,14 @@
       }
       renderNav();
       $('#aiReply').value = '';
+      if (kind === 'rewrite') { state.rewrite = null; updateRewriteNotice(); }
+      state.lastRun = null;
       updateAssistantState();
 
       const msg = kind === 'outline' ? '细纲已存进《当前进度》'
+        : kind === 'review' ? '审稿意见已存进《当前进度》'
         : kind === 'continue' ? '已经接到本章末尾啦'
+        : kind === 'rewrite' ? '选中的片段已经替换好啦'
         : '润色稿已替换正文，原稿备份好了';
       toast(msg, res.prev_text ? { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 } : {});
     } catch (e) {
@@ -1772,31 +1944,51 @@
   async function onApplyReply() {
     const reply = $('#aiReply').value.trim();
     if (!reply) { toast('先把 AI 的回复粘贴到上面的框里', { type: 'error' }); $('#aiReply').focus(); return; }
-    const kind = state.assistant.kind;
-    if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
-    if (kind === 'polish') {
-      const chapter = state.book.chapters.find(c => c.path === state.doc.path);
-      openModal(`<h2>用 AI 的回复替换这一章？</h2>
-        <p class="modal-text">会替换「第 ${pad2(chapter.num)} 章 ${esc(chapter.title)}」的整章正文。<br>原稿会自动留一份备份，替换后也可以点「撤销」。</p>
+    if (state.rewrite && state.doc && state.rewrite.path === state.doc.path) {
+      const rw = state.rewrite;
+      openModal(`<h2>用 AI 的改写替换选中的这段？</h2>
+        <p class="modal-text">会把正文里选中的 ${fmt(rw.text.length)} 字替换成「${esc(REWRITE_LABELS[rw.action] || '改写')}」后的文字。<br>原稿会自动留一份备份，替换后也可以点「撤销」。</p>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" data-close>先不用</button>
-          <button type="button" class="btn btn-primary" id="polishConfirm">替换正文</button>
+          <button type="button" class="btn btn-primary" id="rewriteConfirm">替换这段</button>
         </div>`, (root) => {
-        root.querySelector('#polishConfirm').addEventListener('click', async () => { closeModal(); await performApply(reply); });
+        root.querySelector('#rewriteConfirm').addEventListener('click', async () => {
+          closeModal();
+          await performApply(reply, { kind: 'rewrite', target: rw.text });
+        });
+      });
+      return;
+    }
+    const kind = state.assistant.kind;
+    if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
+    if (kind === 'polish' || kind === 'continue') { await showDiffPreview(kind, reply); return; }
+    if (kind === 'review') {
+      openModal(`<h2>把审稿意见存进《当前进度》？</h2>
+        <p class="modal-text">审稿意见不会改动正文，只会作为「AI 审稿意见」附在《当前进度》末尾，方便你对照修改。</p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>先不用</button>
+          <button type="button" class="btn btn-primary" id="reviewConfirm">存进《当前进度》</button>
+        </div>`, (root) => {
+        root.querySelector('#reviewConfirm').addEventListener('click', async () => { closeModal(); await performApply(reply); });
       });
       return;
     }
     await performApply(reply);
   }
 
-  function aiRunCopy(kind) {
+  function aiRunCopy(kind, action) {
     if (kind === 'continue') return { running: '正在续写这一章', done: '续写好了，看看这一稿', failed: '这一章没续成' };
     if (kind === 'polish') return { running: '正在润色这一章', done: '润色好了，看看这一稿', failed: '这一章没润成' };
+    if (kind === 'review') return { running: '正在审稿这一章', done: '审稿意见写好了', failed: '这一章没审成' };
+    if (kind === 'rewrite') {
+      const label = REWRITE_LABELS[action] || '改写';
+      return { running: `正在${label}选中的片段`, done: '改写好了，看看这一稿', failed: '这段没改成' };
+    }
     return { running: '正在策划下一章细纲', done: '细纲写好了，看看这一版', failed: '细纲没写出来' };
   }
 
   function showAiRunModal(payload, provider) {
-    const copy = aiRunCopy(payload.kind);
+    const copy = aiRunCopy(payload.kind, payload.action);
     let alive = true;
     let running = false;
     let finished = false;
@@ -1808,6 +2000,7 @@
     let thinking = '';
     let output = '';
     let reasoningTokens = 0;
+    let finishedRunId = null;
     let currentLabel = provider.label || provider.id;
     const $r = (sel) => modalCard.querySelector(sel);
 
@@ -1956,6 +2149,7 @@
       if (!alive || finished) return;
       finished = true;
       running = false;
+      finishedRunId = currentRunId;
       currentRunId = null;
       stopTimer();
       updateMeta(true);
@@ -2069,6 +2263,7 @@
       reasoningTokens = 0;
       finished = false;
       stopped = false;
+      finishedRunId = null;
       const thText = $r('#runThinkingText');
       const thEmpty = $r('#runThinkingEmpty');
       if (thText) { thText.textContent = ''; thText.hidden = true; }
@@ -2171,6 +2366,7 @@
         toast(ok ? '已复制成稿' : '复制失败，请手动选中复制', ok ? {} : { type: 'error' });
       });
       root.querySelector('#runAcceptBtn').addEventListener('click', () => {
+        if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
         closeModal();
         setTimeout(() => {
           const ta = $('#aiReply');
@@ -2246,6 +2442,170 @@
   }
 
   // ------------------------------------------------------------------
+  // 历史版本 / 写作记录
+  // ------------------------------------------------------------------
+  function stripForDiff(raw, isChapter) {
+    let t = String(raw || '').replace(/\r\n?/g, '\n');
+    t = t.replace(/^---\n[\s\S]*?\n---\n?/, '');
+    if (isChapter) {
+      const lines = t.split('\n');
+      let i = 0;
+      while (i < lines.length && !lines[i].trim()) i++;
+      if (i < lines.length && lines[i].startsWith('# ')) {
+        lines.splice(i, 1);
+        t = lines.join('\n');
+      }
+    }
+    return t.trim();
+  }
+
+  function historyBlockHtml(oldLabel, newLabel, block) {
+    if (block.op === 'equal') {
+      return `<div class="diff-block is-equal"><div class="diff-text">${esc(block.text)}</div></div>`;
+    }
+    const oldHtml = (block.old || []).map(p => `<div class="diff-text">${esc(p)}</div>`).join('') || '<div class="diff-text diff-empty">（无）</div>';
+    const newHtml = (block.new || []).map(p => `<div class="diff-text">${esc(p)}</div>`).join('') || '<div class="diff-text diff-empty">（已删除）</div>';
+    return `<div class="diff-block is-change">
+      <div class="diff-side diff-old"><span class="diff-tag">${esc(oldLabel)}</span>${oldHtml}</div>
+      <div class="diff-side diff-new"><span class="diff-tag">${esc(newLabel)}</span>${newHtml}</div>
+    </div>`;
+  }
+
+  async function restoreHistoryVersion(path, name) {
+    try {
+      const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/history/restore`, {
+        method: 'POST', body: { path, name },
+      });
+      const res = data.result;
+      state.book = data.book;
+      state.lastApply = { path: res.path, prev_text: res.prev_text, version: res.version };
+      if (state.doc && res.path === state.doc.path) {
+        state.doc = res;
+        state.dirty = false;
+        showDocContent(state.doc);
+        updateDocHeader(); updateWordStatus(); setSaveState('saved');
+      }
+      renderNav(); updateAssistantState();
+      toast('已经恢复到所选的历史版本', { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 });
+    } catch (e) { toast(e.message, { type: 'error' }); }
+  }
+
+  async function showHistoryDiff(path, name) {
+    const q = encodeURIComponent(state.book.name);
+    let item, curRaw = '';
+    try {
+      item = await api(`/api/books/${q}/history-item?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}`);
+      if (state.doc && state.doc.path === path) curRaw = state.doc.text || '';
+      else curRaw = (await api(`/api/books/${q}/file?path=${encodeURIComponent(path)}`)).doc.text || '';
+      const isChapter = /^04-正文\//.test(path);
+      const oldBody = stripForDiff(item.text, isChapter);
+      const newBody = stripForDiff(curRaw, isChapter);
+      const d = await api(`/api/books/${q}/preview`, {
+        method: 'POST', body: { old_text: oldBody, new_text: newBody },
+      });
+      const blocks = d.blocks || [];
+      const listHtml = blocks.length
+        ? blocks.map(b => historyBlockHtml(item.time || item.label || '历史版', '当前稿', b)).join('')
+        : '<p class="modal-text">两版内容一致。</p>';
+      openModal(`<h2>与当前稿对比</h2>
+        <p class="modal-lede">${esc(item.time || item.label || name)} 的版本 → 当前稿：左边是当时的稿子，右边是现在的稿子。</p>
+        <div class="diff-list">${listHtml}</div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>关闭</button>
+          <button type="button" class="btn btn-primary" id="histRestoreFromDiff">恢复到这一版</button>
+        </div>`, (root) => {
+        root.querySelector('#histRestoreFromDiff').addEventListener('click', () => {
+          openModal(`<h2>恢复到这一版？</h2>
+            <p class="modal-text">会用 ${esc(item.time || item.label || name)} 的这份稿子覆盖当前内容，当前稿也会先备份一份。</p>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-ghost" data-close>先不用</button>
+              <button type="button" class="btn btn-primary" id="histConfirm">确认恢复</button>
+            </div>`, (r2) => {
+            r2.querySelector('#histConfirm').addEventListener('click', async () => {
+              closeModal();
+              await restoreHistoryVersion(path, name);
+            });
+          });
+        });
+      }, { className: 'modal-card-diff' });
+    } catch (e) { toast(e.message, { type: 'error' }); }
+  }
+
+  async function showHistory() {
+    if (!state.doc) return;
+    const doc = state.doc;
+    const q = encodeURIComponent(state.book.name);
+    let data;
+    try {
+      data = await api(`/api/books/${q}/history?path=${encodeURIComponent(doc.path)}`);
+    } catch (e) { toast(e.message, { type: 'error' }); return; }
+    const items = data.items || [];
+    if (!items.length) { toast('这个文档还没有历史版本：每次保存前会自动留一份备份'); return; }
+    const rows = items.map((it, idx) => `
+      <div class="hist-row">
+        <div class="hist-meta"><b>${esc(it.time || it.label || it.name)}</b><span>约 ${fmt(it.words)} 字</span></div>
+        <div class="hist-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-hist-view="${idx}">对比当前</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-hist-restore="${idx}">恢复</button>
+        </div>
+      </div>`).join('');
+    openModal(`<h2>历史版本</h2>
+      <p class="modal-lede">「${esc(doc.path)}」每次保存前的旧稿都会自动留一份（每个文件最多 30 份）。</p>
+      <div class="hist-list" id="histList">${rows}</div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      root.querySelector('#histList').addEventListener('click', (e) => {
+        const viewBtn = e.target.closest('[data-hist-view]');
+        const restoreBtn = e.target.closest('[data-hist-restore]');
+        if (viewBtn) {
+          const it = items[Number(viewBtn.dataset.histView)];
+          showHistoryDiff(doc.path, it.name);
+        } else if (restoreBtn) {
+          const it = items[Number(restoreBtn.dataset.histRestore)];
+          openModal(`<h2>恢复到这一版？</h2>
+            <p class="modal-text">会用 ${esc(it.time || it.label || it.name)} 的这份稿子覆盖当前内容，当前稿也会先备份一份。</p>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-ghost" data-close>先不用</button>
+              <button type="button" class="btn btn-primary" id="histConfirm">确认恢复</button>
+            </div>`, (r2) => {
+            r2.querySelector('#histConfirm').addEventListener('click', async () => {
+              closeModal();
+              await restoreHistoryVersion(doc.path, it.name);
+            });
+          });
+        }
+      });
+    });
+  }
+
+  async function showTaskLog() {
+    let data;
+    try {
+      const book = state.book ? state.book.name : '';
+      data = await api(`/api/tasks?book=${encodeURIComponent(book)}&limit=30`);
+    } catch (e) { toast(e.message, { type: 'error' }); return; }
+    const items = data.items || [];
+    if (!items.length) { toast('还没有写作记录：用「让 AI 直接写」之后会记在这里'); return; }
+    const rows = items.map(it => `
+      <tr>
+        <td>${esc(String(it.ts || '').slice(5, 16))}</td>
+        <td>${esc(KIND_LABELS[it.kind] || it.kind || '')}</td>
+        <td>${esc(it.engine_label || it.engine || '')}</td>
+        <td>${Math.round((it.duration_ms || 0) / 1000)} 秒</td>
+        <td>${fmt(it.chars || 0)} 字</td>
+        <td>${it.accepted ? '已用上' : '未用'}</td>
+      </tr>`).join('');
+    openModal(`<h2>最近写作记录</h2>
+      <p class="modal-lede">每次「让 AI 直接写」都会记一笔：来源、耗时、字数和有没有用上。最多保留最近 500 条。</p>
+      <div class="task-table-wrap">
+        <table class="task-table">
+          <thead><tr><th>时间</th><th>类型</th><th>来源</th><th>耗时</th><th>字数</th><th>状态</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, null, { className: 'modal-card-log' });
+  }
+
+  // ------------------------------------------------------------------
   // 使用说明 / 退出
   // ------------------------------------------------------------------
   function showHelp() {
@@ -2253,7 +2613,7 @@
       <ol class="help-steps">
         <li><b>选一本书</b>：回到书架点「新建一本书」，或者点开书架上已有的作品。</li>
         <li><b>在中间写字</b>：左边选要写的章节或档案，中间直接写。停笔两秒会自动保存，按 ⌘S（Windows 是 Ctrl+S）也能马上保存。左边的目录栏、右边的写作助手都能用右上角的小图标收起或展开；档案页空间够时左边会出现「本文目录」，点一下跳到对应小节。</li>
-        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写本章 / 润色本章」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿；满意后点「收下并回到书桌」，再点「用上」才会写进稿子。</li>
+        <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写 / 润色 / 审稿」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿。写入前还能对比逐段采纳；在正文里选中一段可以「扩写 / 压缩 / 改写 / 去 AI 腔」；右上角「历史」可随时恢复旧稿。</li>
       </ol>
       <div class="help-note"><b>稿子在哪里？</b> 全部存在这台电脑的「我的书架」文件夹里，一篇篇都是普通文本，换电脑直接拷走就能接着写。</div>
       <div class="modal-actions help-actions">
@@ -2354,6 +2714,7 @@
     $('#docActions').addEventListener('click', (e) => {
       if (e.target.closest('#completeBtn')) completeChapter();
       else if (e.target.closest('#renameBtn')) showRenameModal();
+      else if (e.target.closest('#historyBtn')) showHistory();
     });
 
     const ed = $('#editor');
@@ -2363,6 +2724,9 @@
       updateWordStatus();
       autoGrow();
       scheduleSave();
+    });
+    ['mouseup', 'keyup', 'touchend', 'select'].forEach((evt) => {
+      ed.addEventListener(evt, () => updateSelectionBar());
     });
 
     const rich = $('#richEditor');
@@ -2392,8 +2756,15 @@
     document.addEventListener('mouseup', saveAssistantHeights);
     $('#copyPackBtn').addEventListener('click', onCopyPack);
     $('#peekPackBtn').addEventListener('click', onPeekPack);
+    $('#aiReply').addEventListener('input', () => { state.lastRun = null; });
     $('#applyBtn').addEventListener('click', onApplyReply);
     $('#runAiBtn').addEventListener('click', onRunLocalAI);
+    $('#selectionBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rewrite]');
+      if (btn) onRewriteAction(btn.dataset.rewrite);
+    });
+    $('#rewriteCancel').addEventListener('click', clearRewrite);
+    $('#taskLogBtn').addEventListener('click', showTaskLog);
     $('#openAiConfigBtn').addEventListener('click', () => {
       const hasCli = aiProviders().some(p => p.kind === 'cli');
       showAiConfig(hasCli ? 'local' : 'api');
@@ -2445,7 +2816,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

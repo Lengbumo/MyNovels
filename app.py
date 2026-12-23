@@ -78,6 +78,64 @@ def _cancel_ai_run(run_id):
     return True
 
 
+TASK_LOG_PATH = BASE_DIR / ".runtime" / "ai-tasks.json"
+_TASK_LOG_LOCK = threading.Lock()
+TASK_LOG_LIMIT = 500
+
+
+def _load_task_log():
+    try:
+        data = json.loads(TASK_LOG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_task_log(items):
+    try:
+        TASK_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TASK_LOG_PATH.write_text(
+            json.dumps(items[-TASK_LOG_LIMIT:], ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def _record_task(entry):
+    with _TASK_LOG_LOCK:
+        items = _load_task_log()
+        items.append(entry)
+        _save_task_log(items)
+
+
+def _mark_task(run_id, key, value=True):
+    run_id = str(run_id or "").strip()
+    if not run_id:
+        return False
+    with _TASK_LOG_LOCK:
+        items = _load_task_log()
+        changed = False
+        for item in reversed(items):
+            if item.get("id") == run_id:
+                item[key] = value
+                changed = True
+                break
+        if changed:
+            _save_task_log(items)
+        return changed
+
+
+def _list_tasks(book=None, limit=30):
+    items = _load_task_log()
+    if book:
+        items = [it for it in items if it.get("book") == book]
+    try:
+        limit = max(1, min(int(limit), 200))
+    except (TypeError, ValueError):
+        limit = 30
+    return list(reversed(items))[:limit]
+
+
 def ai_status():
     """返回本机 CLI 探测结果 + 自定义 API 的公开配置（绝不返回 API Key）。"""
     st = engines.status() or {}
@@ -257,6 +315,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "app": APP_ID, "version": APP_VERSION})
         if len(parts) == 2 and parts[1] == "bootstrap" and method == "GET":
             return self._json({"books": core.list_books(), "ai": ai_status(), "version": APP_VERSION})
+        if len(parts) == 2 and parts[1] == "tasks" and method == "GET":
+            book = (query.get("book") or [""])[0] or None
+            limit = (query.get("limit") or ["30"])[0]
+            return self._json({"items": _list_tasks(book, limit)})
         if len(parts) == 2 and parts[1] == "books" and method == "POST":
             data = self._read_json()
             book = core.create_book(
@@ -337,10 +399,38 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"doc": doc})
             if rest == ["pack"] and method == "POST":
                 data = self._read_json()
-                return self._json(core.build_writing_pack(name, data.get("kind", "outline"), data.get("path"), data.get("extra", "")))
+                return self._json(core.build_writing_pack(
+                    name, data.get("kind", "outline"), data.get("path"),
+                    data.get("extra", ""), selection=data.get("selection", ""),
+                    action=data.get("action", ""),
+                ))
+            if rest == ["preview"] and method == "POST":
+                data = self._read_json()
+                if "old_text" in data or "new_text" in data:
+                    return self._json({"blocks": core.paragraph_diff(
+                        data.get("old_text", ""), data.get("new_text", ""),
+                    )})
+                return self._json(core.build_change_preview(
+                    name, data.get("kind", "polish"), data.get("path"), data.get("text", ""),
+                ))
             if rest == ["apply"] and method == "POST":
                 data = self._read_json()
-                result = core.apply_generation(name, data.get("kind", "outline"), data.get("path"), data.get("text", ""))
+                result = core.apply_generation(
+                    name, data.get("kind", "outline"), data.get("path"),
+                    data.get("text", ""), target=data.get("target"),
+                )
+                _mark_task(data.get("run_id"), "accepted", True)
+                return self._json({"result": result, "book": core.get_book(name)})
+            if rest == ["history"] and method == "GET":
+                rel = (query.get("path") or [""])[0]
+                return self._json({"items": core.list_history(name, rel)})
+            if rest == ["history-item"] and method == "GET":
+                rel = (query.get("path") or [""])[0]
+                snap = (query.get("name") or [""])[0]
+                return self._json(core.read_history(name, rel, snap))
+            if rest == ["history", "restore"] and method == "POST":
+                data = self._read_json()
+                result = core.restore_history(name, data.get("path", ""), data.get("name", ""))
                 return self._json({"result": result, "book": core.get_book(name)})
             if rest == ["ai", "stream"] and method == "POST":
                 return self._stream_ai(name, self._read_json())
@@ -371,8 +461,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise core.UserError("本机没有检测到 " + engines.label_of(engine) + " 命令行，请换一个引擎、配置自定义 API，或改用「复制写作包」。")
                 engine_label = engines.label_of(engine)
 
-        pack = core.build_writing_pack(name, kind, data.get("path"), data.get("extra", ""))
+        pack = core.build_writing_pack(
+            name, kind, data.get("path"), data.get("extra", ""),
+            selection=data.get("selection", ""), action=data.get("action", ""),
+        )
         run_id = str(data.get("run_id") or "").strip()[:100]
+        task_id = run_id or ("t%x" % int(time.time() * 1000))
         self._start_stream()
         cancel = threading.Event()
         _register_ai_run(run_id, cancel)
@@ -395,16 +489,34 @@ class Handler(BaseHTTPRequestHandler):
                 cwd = str(core.get_book_path(name, ""))
                 result = engines.stream_engine(engine, pack["pack"], cwd, on_event, cancel=cancel)
             if not cancel.is_set():
+                duration_ms = int((time.monotonic() - started) * 1000)
+                text_out = result.get("text", "")
+                usage = result.get("usage") or {}
                 self._stream_event({
                     "type": "done",
                     "kind": kind,
                     "engine": engine,
                     "engine_label": engine_label,
-                    "text": result.get("text", ""),
+                    "text": text_out,
                     "thinking": result.get("thinking", ""),
-                    "usage": result.get("usage") or {},
-                    "duration_ms": int((time.monotonic() - started) * 1000),
+                    "usage": usage,
+                    "duration_ms": duration_ms,
                 })
+                try:
+                    _record_task({
+                        "id": task_id,
+                        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "book": name,
+                        "kind": kind,
+                        "engine": engine,
+                        "engine_label": engine_label,
+                        "duration_ms": duration_ms,
+                        "chars": len((text_out or "").strip()),
+                        "usage": usage,
+                        "accepted": False,
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
         except (engines.EngineError, api_ai.ApiEngineError, ai_config.ConfigError, core.UserError) as exc:
             if not cancel.is_set():
                 self._stream_event({"type": "error", "message": str(exc)})
