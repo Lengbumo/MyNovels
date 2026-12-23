@@ -3086,6 +3086,152 @@
   // ------------------------------------------------------------------
   // 使用说明 / 退出
   // ------------------------------------------------------------------
+  // ------------------------------------------------------------------
+  // 整库备份与恢复（M5）
+  // ------------------------------------------------------------------
+  function bkSize(n) {
+    const v = Number(n || 0);
+    if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB';
+    if (v >= 1024) return Math.round(v / 1024) + ' KB';
+    return v + ' B';
+  }
+
+  async function showBackups(msg) {
+    if (state.doc && state.dirty) await saveNow();
+    let data;
+    try { data = await api('/api/backup'); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const items = data.items || [];
+    const rows = items.map(it => `
+      <div class="bk-row" data-name="${esc(it.name)}">
+        <div class="bk-main">
+          <b>${esc(it.name)}</b>
+          <span>${esc(it.created_at)} · ${fmt(it.book_count)} 本 · ${fmt(it.file_count)} 个文件 · ${bkSize(it.size)}${it.note ? ' · ' + esc(it.note) : ''}</span>
+        </div>
+        <div class="bk-actions">
+          <button type="button" class="link-btn" data-bk-verify>校验</button>
+          <button type="button" class="link-btn" data-bk-download>下载</button>
+          <button type="button" class="link-btn" data-bk-restore>恢复</button>
+          <button type="button" class="link-btn is-danger" data-bk-delete>删除</button>
+        </div>
+      </div>`).join('');
+
+    openModal(`<h2>备份与恢复</h2>
+      <p class="modal-lede">整库备份会把「我的书架」里的所有作品打成一个 zip，存在本地的「整库备份」文件夹。换电脑时把 zip 拷过去，在这里上传恢复，就能接着写。</p>
+      <div class="bk-new">
+        <input id="bkNote" class="bk-note" maxlength="60" placeholder="给这次备份写个备注（可不填）">
+        <button type="button" class="btn btn-primary" id="bkCreateBtn"><svg class="icon"><use href="#i-folder"/></svg>立即备份整库</button>
+      </div>
+      ${msg ? `<p class="bk-msg">${esc(msg)}</p>` : ''}
+      <div class="bk-list">${rows || '<p class="hint">还没有整库备份，点上面「立即备份整库」创建第一份。</p>'}</div>
+      <div class="bk-upload">
+        <p class="export-label">从备份文件恢复（新电脑或换目录时用）</p>
+        <div class="bk-upload-row">
+          <input type="file" id="bkFile" accept=".zip,application/zip">
+          <select id="bkConflict" class="export-select">
+            <option value="overwrite">同名作品：覆盖（旧稿先移到回收站）</option>
+            <option value="skip">同名作品：跳过，保留现有</option>
+          </select>
+          <button type="button" class="btn btn-soft" id="bkUploadBtn">上传并恢复</button>
+        </div>
+      </div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      const conflictOf = () => (root.querySelector('#bkConflict') || {}).value || 'overwrite';
+
+      root.querySelector('#bkCreateBtn').addEventListener('click', async () => {
+        const note = (root.querySelector('#bkNote').value || '').trim();
+        const btn = root.querySelector('#bkCreateBtn');
+        btn.disabled = true; btn.textContent = '正在备份…';
+        try {
+          const res = await api('/api/backup', { method: 'POST', body: { note } });
+          toast('已创建整库备份：' + res.backup.name);
+          await showBackups(`已创建备份 ${res.backup.name}（${res.backup.book_count} 本，${bkSize(res.backup.size)}）`);
+        } catch (e) {
+          toast(e.message, { type: 'error' });
+          btn.disabled = false; btn.textContent = '立即备份整库';
+        }
+      });
+
+      root.querySelector('.bk-list').addEventListener('click', async (e) => {
+        const row = e.target.closest('.bk-row');
+        if (!row) return;
+        const name = row.dataset.name;
+        if (e.target.closest('[data-bk-verify]')) {
+          try {
+            const r = await api('/api/backup/verify', { method: 'POST', body: { name } });
+            toast(r.ok ? `校验通过：${r.file_count} 个文件全部一致` : ('校验失败：' + (r.errors[0] || '未知原因')), { type: r.ok ? '' : 'error' });
+          } catch (err) { toast(err.message, { type: 'error' }); }
+          return;
+        }
+        if (e.target.closest('[data-bk-download]')) {
+          const a = document.createElement('a');
+          a.href = '/api/backup/download?name=' + encodeURIComponent(name);
+          a.download = ''; a.style.display = 'none';
+          document.body.appendChild(a); a.click(); a.remove();
+          return;
+        }
+        if (e.target.closest('[data-bk-delete]')) {
+          const ok = window.confirm(`要删除备份「${name}」吗？这只会删掉这份 zip 备份，不会动书架里的作品。`);
+          if (!ok) return;
+          try {
+            await api('/api/backup/delete', { method: 'POST', body: { name } });
+            toast('已删除这份备份');
+            await showBackups();
+          } catch (err) { toast(err.message, { type: 'error' }); }
+          return;
+        }
+        if (e.target.closest('[data-bk-restore]')) {
+          const conflict = conflictOf();
+          const tip = conflict === 'overwrite'
+            ? '同名作品会先用备份里的版本覆盖，原来的稿子会移进「回收站」。'
+            : '同名作品会保留现在书架上的版本，只恢复备份里有但书架上没有的作品。';
+          openModal(`<h2>从这份备份恢复？</h2>
+            <p class="modal-text">备份：<b>${esc(name)}</b><br>${esc(tip)}<br>恢复前会自动校验备份完整性。</p>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-ghost" id="bkRestoreCancel">再想想</button>
+              <button type="button" class="btn btn-primary" id="bkRestoreConfirm">开始恢复</button>
+            </div>`, (r2) => {
+            r2.querySelector('#bkRestoreCancel').addEventListener('click', () => showBackups());
+            r2.querySelector('#bkRestoreConfirm').addEventListener('click', async () => {
+              try {
+                const res = await api('/api/backup/restore', { method: 'POST', body: { name, on_conflict: conflict } });
+                const rr = res.result;
+                await refreshBootstrap(); renderShelf();
+                toast(`已恢复 ${rr.restored.length} 本${rr.skipped.length ? `，跳过 ${rr.skipped.length} 本同名作品` : ''}`);
+                await showBackups(`恢复完成：${rr.restored.join('、') || '没有恢复任何作品'}${rr.skipped.length ? '；跳过：' + rr.skipped.join('、') : ''}`);
+              } catch (err) { toast(err.message, { type: 'error' }); }
+            });
+          }, { className: 'modal-card-backup' });
+        }
+      });
+
+      root.querySelector('#bkUploadBtn').addEventListener('click', async () => {
+        const fileEl = root.querySelector('#bkFile');
+        const file = fileEl && fileEl.files && fileEl.files[0];
+        if (!file) { toast('请先选择一个 zip 备份文件', { type: 'error' }); return; }
+        const btn = root.querySelector('#bkUploadBtn');
+        btn.disabled = true; btn.textContent = '正在校验并恢复…';
+        try {
+          const buf = await file.arrayBuffer();
+          const res = await fetch('/api/backup/restore?on_conflict=' + encodeURIComponent(conflictOf()), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/zip', 'X-Backup-Name': encodeURIComponent(file.name) },
+            body: buf,
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error((data && data.error) || `恢复失败（${res.status}）`);
+          const rr = data.result;
+          await refreshBootstrap(); renderShelf();
+          toast(`已从备份恢复 ${rr.restored.length} 本作品`);
+          await showBackups(`恢复完成：${rr.restored.join('、') || '没有恢复任何作品'}${rr.skipped.length ? '；跳过：' + rr.skipped.join('、') : ''}`);
+        } catch (err) {
+          toast(err.message || '恢复失败', { type: 'error' });
+          btn.disabled = false; btn.textContent = '上传并恢复';
+        }
+      });
+    }, { className: 'modal-card-backup', focusFirst: false });
+  }
+
   function showHelp() {
     openModal(`<h2>三步就能开始写</h2>
       <ol class="help-steps">
@@ -3182,6 +3328,7 @@
       if (card) openBook(card.dataset.book);
     });
 
+    $('#backupBtn').addEventListener('click', () => showBackups());
     $('#sideNav').addEventListener('click', (e) => {
       if (e.target.closest('#newChapterBtn')) { showNewChapterModal(); return; }
       const item = e.target.closest('[data-path]');
@@ -3306,7 +3453,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

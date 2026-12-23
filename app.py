@@ -30,10 +30,12 @@ import engines  # noqa: E402
 import ai_config  # noqa: E402
 import api_ai  # noqa: E402
 import exporter  # noqa: E402
+import backup  # noqa: E402
 
 APP_ID = "mynovels"
 APP_VERSION = "0.1.0"
 MAX_BODY = 4 * 1024 * 1024
+MAX_UPLOAD = 300 * 1024 * 1024
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -255,6 +257,17 @@ class Handler(BaseHTTPRequestHandler):
             raise core.UserError("请求格式不正确")
         return data
 
+    def _read_raw(self, limit=MAX_UPLOAD):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return b""
+        if length > limit:
+            raise core.UserError("上传的文件太大了")
+        return self.rfile.read(length)
+
     # ---------- 路由 ----------
     def do_GET(self):
         self._dispatch("GET")
@@ -320,6 +333,45 @@ class Handler(BaseHTTPRequestHandler):
             book = (query.get("book") or [""])[0] or None
             limit = (query.get("limit") or ["30"])[0]
             return self._json({"items": _list_tasks(book, limit)})
+        if len(parts) == 2 and parts[1] == "backup":
+            if method == "GET":
+                return self._json({"items": backup.list_library_backups()})
+            if method == "POST":
+                data = self._read_json()
+                created = backup.create_library_backup(data.get("note", ""))
+                return self._json({"backup": created, "items": backup.list_library_backups()})
+        if len(parts) == 3 and parts[1] == "backup" and parts[2] == "download" and method == "GET":
+            name = (query.get("name") or [""])[0]
+            path = backup.get_backup_path(name)
+            data = path.read_bytes()
+            fallback = re.sub(r'[^A-Za-z0-9._-]+', "_", path.name) or "backup.zip"
+            extra = {
+                "Content-Disposition": "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (
+                    fallback, quote(path.name),
+                )
+            }
+            return self._send(200, data, "application/zip", extra)
+        if len(parts) == 3 and parts[1] == "backup" and parts[2] == "verify" and method == "POST":
+            data = self._read_json()
+            path = backup.get_backup_path(data.get("name", ""))
+            return self._json(backup.verify_library_backup(path))
+        if len(parts) == 3 and parts[1] == "backup" and parts[2] == "delete" and method == "POST":
+            data = self._read_json()
+            backup.delete_library_backup(data.get("name", ""))
+            return self._json({"ok": True, "items": backup.list_library_backups()})
+        if len(parts) == 3 and parts[1] == "backup" and parts[2] == "restore" and method == "POST":
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            if "application/json" in ctype:
+                data = self._read_json()
+                result = backup.restore_library_backup(
+                    data.get("name", ""), on_conflict=data.get("on_conflict", "overwrite"),
+                )
+            else:
+                raw = self._read_raw()
+                fname = unquote(self.headers.get("X-Backup-Name") or "upload.zip")
+                on_conflict = (query.get("on_conflict") or ["overwrite"])[0]
+                result = backup.restore_uploaded_backup(raw, fname, on_conflict=on_conflict)
+            return self._json({"result": result, "books": core.list_books()})
         if len(parts) == 2 and parts[1] == "books" and method == "POST":
             data = self._read_json()
             book = core.create_book(

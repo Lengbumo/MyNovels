@@ -1107,3 +1107,32 @@ h1, h2, h3, p { margin: 0; }
 @media (max-width: 720px) {
   .export-formats { grid-template-columns: 1fr; }
 }
+
+/* =====================================================================
+   M5：整库备份与恢复
+   ===================================================================== */
+.shelf-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.shelf-actions .btn-lg { margin-bottom: 0; }
+.modal-card.modal-card-backup { width: min(760px, calc(100vw - 32px)); }
+.bk-new { display: flex; gap: 8px; margin-bottom: 12px; }
+.bk-note {
+  flex: 1; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--paper);
+  padding: 8px 11px; font-size: 13px; color: var(--ink); outline: none; font-family: inherit;
+}
+.bk-note:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.bk-msg { font-size: 12.5px; color: var(--accent); background: var(--accent-soft); border-radius: 8px; padding: 8px 11px; margin: 0 0 12px; line-height: 1.6; }
+.bk-list { display: flex; flex-direction: column; gap: 8px; max-height: 34vh; overflow-y: auto; margin-bottom: 14px; }
+.bk-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.bk-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.bk-main b { font-size: 13px; color: var(--ink); font-family: var(--font-mono); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bk-main span { font-size: 11.5px; color: var(--ink-3); }
+.bk-actions { display: flex; gap: 10px; flex: none; }
+.link-btn.is-danger { color: var(--danger); }
+.bk-upload { border-top: 1px dashed var(--line); padding-top: 12px; }
+.bk-upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.bk-upload-row input[type=file] { flex: 1; min-width: 180px; font-size: 12.5px; color: var(--ink-2); }
+.bk-upload-row .export-select { flex: 1; min-width: 180px; width: auto; }
+@media (max-width: 720px) {
+  .bk-new, .bk-row { flex-direction: column; align-items: stretch; }
+  .bk-actions { justify-content: flex-end; }
+}
