@@ -184,6 +184,8 @@
     $('#saveState').hidden = true;
     $('#assistantBtn').hidden = true;
     $('#menuBtn').hidden = true;
+    const sbtn = $('#searchBtn');
+    if (sbtn) sbtn.hidden = true;
     document.title = '我的写作台';
     closeMobileSidebar();
 
@@ -304,6 +306,8 @@
       $('#saveState').hidden = false;
       $('#assistantBtn').hidden = false;
       $('#menuBtn').hidden = false;
+      const sbtn = $('#searchBtn');
+      if (sbtn) sbtn.hidden = false;
       $('#packMeta').textContent = '';
       renderWorkspaceShell();
 
@@ -3087,6 +3091,145 @@
   // 使用说明 / 退出
   // ------------------------------------------------------------------
   // ------------------------------------------------------------------
+  // 全文搜索与替换（M5）
+  // ------------------------------------------------------------------
+  function highlightSnippet(snippet, query) {
+    const s = String(snippet || '');
+    const q = String(query || '');
+    if (!q) return esc(s);
+    let out = '', i = 0;
+    const lower = s.toLowerCase(), ql = q.toLowerCase();
+    while (i <= s.length) {
+      const pos = lower.indexOf(ql, i);
+      if (pos < 0) { out += esc(s.slice(i)); break; }
+      out += esc(s.slice(i, pos)) + '<mark>' + esc(s.slice(pos, pos + q.length)) + '</mark>';
+      i = pos + q.length;
+    }
+    return out;
+  }
+
+  async function jumpToSearchHit(match, query) {
+    closeModal();
+    await openDoc(match.path);
+    if (!state.doc) return;
+    if (state.doc.is_chapter) {
+      const ed = $('#editor');
+      const val = ed.value || '';
+      const pos = val.toLowerCase().indexOf(String(query || '').toLowerCase());
+      if (pos >= 0) {
+        ed.focus();
+        ed.setSelectionRange(pos, pos + query.length);
+        const linesBefore = val.slice(0, pos).split('\n').length;
+        const lh = parseFloat(getComputedStyle(ed).lineHeight) || 28;
+        ed.scrollTop = Math.max(0, (linesBefore - 6) * lh);
+        updateSelectionBar();
+        toast(`已定位到第 ${match.line} 行`);
+        return;
+      }
+    }
+    toast(`已打开「${match.title}」，可在页面里用浏览器查找继续定位`);
+  }
+
+  async function showSearchModal(prefill = '') {
+    if (!state.book) return;
+    const qbook = encodeURIComponent(state.book.name);
+    let scope = 'all';
+    let lastResult = null;
+
+    openModal(`<h2>全文搜索与替换</h2>
+      <p class="modal-lede">在《${esc(state.book.title)}》的正文和档案里查找文字；点结果会直接跳到对应章节并选中关键词。</p>
+      <div class="search-bar">
+        <input id="searchInput" class="bk-note" maxlength="100" placeholder="输入要查找的词…（不区分英文大小写）" value="${esc(prefill)}">
+        <button type="button" class="btn btn-primary" id="searchGoBtn"><svg class="icon"><use href="#i-search"/></svg>搜索</button>
+      </div>
+      <div class="search-opts">
+        <div class="export-scopes" id="searchScopes">
+          <button type="button" class="export-scope on" data-sscope="all">全部（正文 + 档案）</button>
+          <button type="button" class="export-scope" data-sscope="chapters">仅正文</button>
+        </div>
+        <label class="search-replace-toggle"><input type="checkbox" id="searchReplaceOn"> 同时替换</label>
+      </div>
+      <div class="search-replace-row" id="searchReplaceRow" hidden>
+        <input id="searchReplaceText" class="bk-note" placeholder="替换为…（留空表示删除）">
+        <button type="button" class="btn btn-soft" id="searchReplaceAll">全部替换</button>
+      </div>
+      <p class="search-meta" id="searchMeta">输入关键词后按回车开始搜索。</p>
+      <div class="search-results" id="searchResults"></div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      const input = root.querySelector('#searchInput');
+      const metaEl = root.querySelector('#searchMeta');
+      const resultsEl = root.querySelector('#searchResults');
+
+      const doSearch = async () => {
+        const q = input.value.trim();
+        lastResult = null;
+        if (!q) { metaEl.textContent = '请输入要查找的词'; resultsEl.innerHTML = ''; return; }
+        metaEl.textContent = '正在搜索…';
+        resultsEl.innerHTML = '';
+        try {
+          const res = await api(`/api/books/${qbook}/search?q=${encodeURIComponent(q)}&scope=${scope}`);
+          lastResult = res;
+          const lines = res.matches.length;
+          metaEl.textContent = res.total
+            ? `找到 ${res.total} 处，分布在 ${lines} 行${res.truncated ? `（结果较多，只显示前 ${lines} 行）` : ''}`
+            : '没有找到匹配的内容';
+          resultsEl.innerHTML = res.matches.map((m, i) => `
+            <button type="button" class="search-hit" data-idx="${i}">
+              <span class="search-hit-head"><b>${esc(m.title)}</b><span>第 ${m.line} 行${m.count > 1 ? ' · ' + m.count + ' 处' : ''}${m.kind === 'doc' ? ' · 档案' : ''}</span></span>
+              <span class="search-hit-text">${highlightSnippet(m.snippet, q)}</span>
+            </button>`).join('');
+        } catch (e) {
+          metaEl.textContent = e.message;
+        }
+      };
+
+      root.querySelector('#searchGoBtn').addEventListener('click', doSearch);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
+      root.querySelector('#searchScopes').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-sscope]');
+        if (!b) return;
+        scope = b.dataset.sscope;
+        root.querySelectorAll('#searchScopes .export-scope').forEach(x => x.classList.toggle('on', x === b));
+        if (input.value.trim()) doSearch();
+      });
+      root.querySelector('#searchReplaceOn').addEventListener('change', (e) => {
+        root.querySelector('#searchReplaceRow').hidden = !e.target.checked;
+      });
+      resultsEl.addEventListener('click', (e) => {
+        const hit = e.target.closest('.search-hit');
+        if (!hit || !lastResult) return;
+        const m = lastResult.matches[Number(hit.dataset.idx)];
+        if (m) jumpToSearchHit(m, lastResult.query);
+      });
+      root.querySelector('#searchReplaceAll').addEventListener('click', async () => {
+        const q = input.value.trim();
+        const rep = root.querySelector('#searchReplaceText').value;
+        if (!q) { toast('请先输入要查找的词', { type: 'error' }); return; }
+        let res = lastResult && lastResult.query === q && lastResult.scope === scope ? lastResult : null;
+        if (!res) {
+          try { res = await api(`/api/books/${qbook}/search?q=${encodeURIComponent(q)}&scope=${scope}`); }
+          catch (e) { toast(e.message, { type: 'error' }); return; }
+        }
+        if (!res.total) { toast('没有找到可替换的内容'); return; }
+        const ok = window.confirm(`会把《${state.book.title}》里 ${res.total} 处「${q}」全部替换为「${rep || '（空）'}」。替换前会自动留历史快照，确定继续吗？`);
+        if (!ok) return;
+        try {
+          const out = await api(`/api/books/${qbook}/replace`, { method: 'POST', body: { query: q, replacement: rep, scope } });
+          toast(`已替换 ${out.result.replaced} 处`);
+          const curPath = state.doc ? state.doc.path : null;
+          const fresh = await api('/api/books/' + qbook);
+          state.book = fresh.book;
+          renderNav();
+          if (curPath) await openDoc(curPath);
+          await doSearch();
+        } catch (e) { toast(e.message, { type: 'error' }); }
+      });
+      input.addEventListener('keyup', (e) => { if (e.key === 'Escape') closeModal(); });
+      if (prefill) doSearch();
+    }, { className: 'modal-card-search' });
+  }
+
+  // ------------------------------------------------------------------
   // 整库备份与恢复（M5）
   // ------------------------------------------------------------------
   function bkSize(n) {
@@ -3329,6 +3472,8 @@
     });
 
     $('#backupBtn').addEventListener('click', () => showBackups());
+    const searchBtn = $('#searchBtn');
+    if (searchBtn) searchBtn.addEventListener('click', () => showSearchModal());
     $('#sideNav').addEventListener('click', (e) => {
       if (e.target.closest('#newChapterBtn')) { showNewChapterModal(); return; }
       const item = e.target.closest('[data-path]');
@@ -3416,6 +3561,10 @@
         e.preventDefault();
         if (state.doc) saveNow(true);
       }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        if (state.view === 'workspace') showSearchModal();
+      }
     });
 
     window.addEventListener('resize', () => {
@@ -3453,7 +3602,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

@@ -510,6 +510,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"doc": doc, "archive": core.archive_overview(name), "book": core.get_book(name)})
             if rest == ["consistency"] and method == "GET":
                 return self._json(core.consistency_report(name))
+            if rest == ["search"] and method == "GET":
+                q = (query.get("q") or [""])[0]
+                scope = (query.get("scope") or ["all"])[0]
+                return self._json(core.search_book(name, q, scope=scope))
+            if rest == ["replace"] and method == "POST":
+                data = self._read_json()
+                result = core.replace_in_book(
+                    name, data.get("query", ""), data.get("replacement", ""),
+                    scope=data.get("scope", "all"), paths=data.get("paths"),
+                )
+                return self._json({"result": result, "book": core.get_book(name)})
             if rest == ["export"] and method == "GET":
                 fmt = (query.get("format") or ["txt"])[0]
                 scope = (query.get("scope") or ["whole"])[0]

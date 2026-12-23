@@ -335,10 +335,11 @@ def _list_chapters(book_dir: Path):
 # 作品概览
 # --------------------------------------------------------------------------
 
-def _book_summary(book_dir: Path):
+def _book_summary(book_dir: Path, chapters=None):
     bible_path = book_dir / "00-总纲与世界观.md"
     fm, _ = parse_frontmatter(bible_path.read_text(encoding="utf-8-sig", errors="replace")) if bible_path.is_file() else ({}, "")
-    chapters = _list_chapters(book_dir)
+    if chapters is None:
+        chapters = _list_chapters(book_dir)
     ledger_text = ""
     ledger_path = book_dir / "02-伏笔与时间线.md"
     if ledger_path.is_file():
@@ -411,7 +412,8 @@ def list_books():
 
 def get_book(name):
     bdir = _book_dir(name)
-    summary = _book_summary(bdir)
+    chapters = _list_chapters(bdir)
+    summary = _book_summary(bdir, chapters)
     core = []
     for fname, label in CORE_FILES:
         p = bdir / fname
@@ -419,7 +421,6 @@ def get_book(name):
             raw = p.read_text(encoding="utf-8-sig", errors="replace")
             _, body = parse_frontmatter(raw)
             core.append({"path": fname, "label": label, "words": count_words(body), "version": str(_version(p))})
-    chapters = _list_chapters(bdir)
     ledger_path = bdir / "02-伏笔与时间线.md"
     ledger_text = ledger_path.read_text(encoding="utf-8-sig", errors="replace") if ledger_path.is_file() else ""
     fores = parse_foreshadows(ledger_text)
@@ -1908,3 +1909,105 @@ def delete_candidate(book, rel, cid):
         raise NotFound("找不到这份候选稿")
     _save_candidates(book, rel, kept)
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# M5：全文搜索与替换
+# --------------------------------------------------------------------------
+
+SEARCH_LIMIT = 300
+
+
+def _search_targets(bdir, scope="all"):
+    """返回 [(rel, title, kind, num)]，正文在前、档案在后。"""
+    out = []
+    for c in _list_chapters(bdir):
+        out.append((c["path"], f"第 {c['num']} 章 {c['title']}".strip(), "chapter", c.get("num") or 0))
+    if scope != "chapters":
+        for fname, label in CORE_FILES:
+            if (bdir / fname).is_file():
+                out.append((fname, label, "doc", 0))
+    return out
+
+
+def search_book(book, query, scope="all", limit=SEARCH_LIMIT):
+    """在本书正文与档案里查找文字，不区分英文大小写；按行返回匹配。"""
+    q = (query or "").strip()
+    if not q:
+        raise UserError("请输入要搜索的内容")
+    if len(q) > 100:
+        raise UserError("搜索内容太长了")
+    bdir = _book_dir(book)
+    ql = q.lower()
+    matches = []
+    total = 0
+    truncated = False
+    for rel, title, kind, num in _search_targets(bdir, scope):
+        try:
+            raw = _read_book_doc(bdir, rel)
+        except OSError:
+            continue
+        _, body = strip_frontmatter(raw)
+        for idx, line in enumerate(body.splitlines(), 1):
+            low = line.lower()
+            if ql not in low:
+                continue
+            count = low.count(ql)
+            total += count
+            if len(matches) >= limit:
+                truncated = True
+                continue
+            pos = low.find(ql)
+            start = max(0, pos - 40)
+            end = min(len(line), pos + len(q) + 70)
+            snippet = line[start:end].strip()
+            if start > 0:
+                snippet = "…" + snippet
+            if end < len(line):
+                snippet = snippet + "…"
+            matches.append({
+                "path": rel, "title": title, "kind": kind, "num": num,
+                "line": idx, "snippet": snippet, "count": count,
+            })
+    return {"query": q, "total": total, "matches": matches, "truncated": truncated, "scope": scope}
+
+
+def replace_in_book(book, query, replacement, scope="all", paths=None):
+    """把正文/档案里的 query 全部替换为 replacement（不区分英文大小写）。
+
+    只改 frontmatter 之后的正文，写入前会自动留历史快照。
+    """
+    q = (query or "").strip()
+    if not q:
+        raise UserError("请输入要查找的内容")
+    if replacement is None:
+        replacement = ""
+    if len(q) > 100:
+        raise UserError("搜索内容太长了")
+    bdir = _book_dir(book)
+    pat = re.compile(re.escape(q), re.I)
+    if paths:
+        targets = []
+        for rel in paths:
+            rel_norm = "/".join(_rel_parts(rel))
+            target = next((t for t in _search_targets(bdir, "all") if t[0] == rel_norm), None)
+            if target:
+                targets.append(target)
+    else:
+        targets = _search_targets(bdir, scope)
+    files = []
+    total = 0
+    for rel, title, kind, num in targets:
+        try:
+            raw = _read_book_doc(bdir, rel)
+        except OSError:
+            continue
+        prefix, body = strip_frontmatter(raw)
+        found = len(pat.findall(body))
+        if not found:
+            continue
+        new_body = pat.sub(lambda m: replacement, body)
+        write_doc(book, rel, prefix + new_body, None)
+        total += found
+        files.append({"path": rel, "title": title, "count": found})
+    return {"ok": True, "query": q, "replacement": replacement, "replaced": total, "files": files}
