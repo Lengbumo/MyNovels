@@ -362,6 +362,7 @@
       $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
       actions.innerHTML = `
         <button type="button" class="btn btn-ghost btn-sm" id="planningBoardBtn" title="分卷、章节节拍与进度看板"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">卷章看板</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="storyMapBtn" title="人物关系图与故事时间线"><svg class="icon"><use href="#i-users"/></svg><span class="long-label">人物与时间线</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="archiveOverviewBtn" title="把档案里的表格整理成表单来改"><svg class="icon"><use href="#i-thread"/></svg><span class="long-label">档案总览</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="consistencyBtn" title="检查过期伏笔、状态落后和缺失摘要"><svg class="icon"><use href="#i-check"/></svg><span class="long-label">一致性检查</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>
@@ -2895,6 +2896,95 @@
   }
 
   // ------------------------------------------------------------------
+  // 人物关系图 / 故事时间线（M6）
+  // ------------------------------------------------------------------
+  function storyGraphSvg(data) {
+    const chars = data.characters || [];
+    const relations = data.relations || [];
+    const names = [];
+    const add = (n) => { if (n && !names.includes(n)) names.push(n); };
+    chars.forEach(c => add(c.name));
+    relations.forEach(r => { add(r.a); add(r.b); });
+    if (!relations.length) {
+      return `<div class="story-empty">《人物状态卡》里还没有填「人物关系」表。填上「人物 A / 人物 B / 关系类型」后，这里会自动画出关系图。</div>`;
+    }
+    const shown = names.slice(0, 16);
+    const W = 660, H = 400, cx = W / 2, cy = H / 2;
+    const R = Math.min(W, H) / 2 - 64;
+    const pos = {};
+    shown.forEach((n, i) => {
+      const ang = -Math.PI / 2 + (i * 2 * Math.PI) / shown.length;
+      pos[n] = { x: cx + R * Math.cos(ang), y: cy + R * Math.sin(ang) };
+    });
+    const edges = relations.filter(r => pos[r.a] && pos[r.b]).map(r => {
+      const p1 = pos[r.a], p2 = pos[r.b];
+      const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+      const label = [r.type, r.trust].filter(Boolean).join(' · ');
+      return `<g class="rel-edge"><line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}"></line>`
+        + (label ? `<text x="${mx.toFixed(1)}" y="${(my - 5).toFixed(1)}" text-anchor="middle">${esc(label)}</text>` : '') + '</g>';
+    }).join('');
+    const nodes = shown.map(n => {
+      const c = chars.find(x => x.name === n);
+      const cls = c && c.role === '主角' ? 'is-lead' : '';
+      const label = n.length > 4 ? n.slice(0, 4) + '…' : n;
+      return `<g class="rel-node ${cls}"><title>${esc(n)}${c && c.identity ? '：' + esc(c.identity) : ''}</title>`
+        + `<circle cx="${pos[n].x.toFixed(1)}" cy="${pos[n].y.toFixed(1)}" r="24"></circle>`
+        + `<text x="${pos[n].x.toFixed(1)}" y="${(pos[n].y + 4).toFixed(1)}" text-anchor="middle">${esc(label)}</text></g>`;
+    }).join('');
+    const hidden = names.length > shown.length ? `<p class="hint">还有 ${names.length - shown.length} 个人物没有画进图里，见下方关系列表。</p>` : '';
+    return `<svg class="rel-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="人物关系图">${edges}${nodes}</svg>${hidden}`;
+  }
+
+  async function showStoryMap() {
+    if (!state.book) return;
+    let data;
+    try { data = await api(`/api/books/${encodeURIComponent(state.book.name)}/story-map`); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const chars = data.characters || [];
+    const relations = data.relations || [];
+    const timeline = data.timeline || [];
+
+    const charRows = chars.map(c => `<div class="story-char">
+        <span class="story-char-role ${c.role === '主角' ? 'is-lead' : ''}">${esc(c.role)}</span>
+        <b>${esc(c.name)}</b><span>${esc(c.identity)}</span></div>`).join('');
+    const relRows = relations.map(r => `<div class="story-rel-row">
+        <b>${esc(r.a)}</b><span class="story-rel-link">↔ ${esc(r.type || '关系')}</span><b>${esc(r.b)}</b>
+        <span class="story-rel-meta">${esc([r.trust, r.state, r.chapter].filter(Boolean).join(' · '))}</span></div>`).join('');
+    const timelineHtml = timeline.map(t => `<div class="tl-item">
+        <span class="tl-dot" aria-hidden="true"></span>
+        <div class="tl-card">
+          <div class="tl-head"><b>${esc(t.time)}</b><span>${esc([t.chapter, t.place].filter(Boolean).join(' · '))}</span></div>
+          <p>${esc(t.event || '（未填写事件）')}</p>
+          ${t.people ? `<span class="tl-people">影响人物：${esc(t.people)}</span>` : ''}
+        </div>
+      </div>`).join('') || `<div class="story-empty">《伏笔与时间线》里还没有填「故事时间线」表。填上故事时间、对应章节和关键事件后，这里会自动排成时间线。</div>`;
+
+    openModal(`<h2>人物关系与故事时间线</h2>
+      <p class="modal-lede">数据直接来自《人物状态卡》的「人物关系」表和《伏笔与时间线》的「故事时间线」表；改完档案表格后再点开这里就会更新。</p>
+      <div class="story-tabs" role="tablist">
+        <button type="button" class="export-scope on" data-story-tab="graph" role="tab">人物关系图（${relations.length}）</button>
+        <button type="button" class="export-scope" data-story-tab="timeline" role="tab">故事时间线（${timeline.length}）</button>
+      </div>
+      <div class="story-panel" id="storyPanelGraph">
+        ${storyGraphSvg(data)}
+        ${relRows ? `<div class="story-rel-list">${relRows}</div>` : ''}
+        ${charRows ? `<div class="story-chars"><p class="export-label">人物</p>${charRows}</div>` : ''}
+      </div>
+      <div class="story-panel" id="storyPanelTimeline" hidden>
+        <div class="tl-list">${timelineHtml}</div>
+      </div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      root.querySelector('.story-tabs').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-story-tab]');
+        if (!b) return;
+        root.querySelectorAll('.story-tabs .export-scope').forEach(x => x.classList.toggle('on', x === b));
+        root.querySelector('#storyPanelGraph').hidden = b.dataset.storyTab !== 'graph';
+        root.querySelector('#storyPanelTimeline').hidden = b.dataset.storyTab !== 'timeline';
+      });
+    }, { className: 'modal-card-story', focusFirst: false });
+  }
+
+  // ------------------------------------------------------------------
   // 卷章看板 / 候选稿 / 常用指令（M4）
   // ------------------------------------------------------------------
   async function showPlanningBoard() {
@@ -3720,6 +3810,7 @@
       else if (e.target.closest('#planningBoardBtn')) showPlanningBoard();
       else if (e.target.closest('#candidatesBtn')) showCandidates();
       else if (e.target.closest('#exportBtn')) showExportModal();
+      else if (e.target.closest('#storyMapBtn')) showStoryMap();
     });
     $('#assistant').addEventListener('click', (e) => {
       const qb = e.target.closest('.quick-btn');
@@ -3832,7 +3923,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

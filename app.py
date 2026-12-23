@@ -558,6 +558,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(core.archive_overview(name))
             if rest == ["planning"] and method == "GET":
                 return self._json(core.planning_overview(name))
+            if rest == ["story-map"] and method == "GET":
+                return self._json(core.story_map(name))
             if rest == ["stats"] and method == "GET":
                 return self._json(core.writing_stats(name))
             if rest == ["candidates"] and method == "GET":

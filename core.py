@@ -2140,3 +2140,93 @@ def create_book_from_plan(title, plan_text, genre="", idea="", target_words=3000
     pbody = pbody.rstrip() + "\n\n## 起步备忘\n\n- 本书由策划案创建：先确认世界观、人物与主线，再出第 1 章细纲。\n"
     write_doc(bname, "03-当前进度.md", pprefix + pbody)
     return get_book(bname)
+
+
+# --------------------------------------------------------------------------
+# M6：人物关系图 / 故事时间线数据
+# --------------------------------------------------------------------------
+
+def _digits(text, default=0):
+    m = re.search(r"\d+", str(text or ""))
+    return int(m.group()) if m else default
+
+
+def _extract_characters(body):
+    """从《人物状态卡》的「主角」「重要角色」小节里提取姓名与身份。"""
+    out = []
+    section = ""
+    for line in (body or "").splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            section = s[3:].strip()
+            continue
+        if section not in ("主角", "重要角色"):
+            continue
+        m = re.match(r"^[-*]\s*\*\*姓名[^*]*\*\*\s*[：:]\s*(.*)$", s)
+        if not m:
+            continue
+        value = m.group(1).strip()
+        if not value:
+            continue
+        name = re.split(r"[，,、；;（(]", value)[0].strip()
+        if not name:
+            continue
+        out.append({
+            "name": name[:24],
+            "role": section,
+            "identity": value[:160],
+        })
+    return out
+
+
+def story_map(book):
+    """整理人物关系图与故事时间线所需的数据（全部来自书稿 Markdown 表格）。"""
+    bdir = _book_dir(book)
+    _, chars_body = parse_frontmatter(_read_book_doc(bdir, "01-人物状态卡.md"))
+    _, ledger_body = parse_frontmatter(_read_book_doc(bdir, "02-伏笔与时间线.md"))
+
+    characters = _extract_characters(chars_body)
+    relations = []
+    timeline = []
+    for table in parse_markdown_tables(chars_body):
+        heads = " ".join(table.get("headers") or [])
+        heading = table.get("heading") or ""
+        if "关系" not in heading and "人物" not in heads and "关系" not in heads:
+            continue
+        for row in table.get("rows") or []:
+            cells = (row + [""] * 6)[:6]
+            a, b, rel_type, trust, state, chapter = [c.strip() for c in cells]
+            if not a or not b:
+                continue
+            relations.append({
+                "a": a[:24], "b": b[:24], "type": rel_type, "trust": trust,
+                "state": state, "chapter": chapter,
+                "chapter_num": _digits(chapter, 0),
+            })
+    for table in parse_markdown_tables(ledger_body):
+        heads = table.get("headers") or []
+        heading = table.get("heading") or ""
+        joined = " ".join(heads)
+        if "时间线" not in heading and "事件" not in joined and "故事时间" not in joined:
+            continue
+        for row in table.get("rows") or []:
+            cells = (row + [""] * 5)[:5]
+            t, chapter, place, event, people = [c.strip() for c in cells]
+            if not (t or chapter or event):
+                continue
+            timeline.append({
+                "time": t or "时间待定", "chapter": chapter, "place": place,
+                "event": event, "people": people, "chapter_num": _digits(chapter, 0),
+            })
+    timeline.sort(key=lambda x: (x["chapter_num"] or 10 ** 6))
+    return {
+        "book": book,
+        "characters": characters,
+        "relations": relations,
+        "timeline": timeline,
+        "counts": {
+            "characters": len(characters),
+            "relations": len(relations),
+            "timeline": len(timeline),
+        },
+    }
