@@ -178,6 +178,51 @@ def ai_status():
             "api_presets": ai_config.API_PRESETS}
 
 
+UPDATE_CHECK_TIMEOUT = 4
+
+
+def _fetch_update_json(url):
+    """读取更新信息 JSON（单独拆出来方便测试）。"""
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=UPDATE_CHECK_TIMEOUT) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _version_tuple(v):
+    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def check_update():
+    """检查更新：读取环境变量 MYNOVELS_UPDATE_URL 指向的 JSON；未配置时 enabled=False。"""
+    url = (os.environ.get("MYNOVELS_UPDATE_URL") or "").strip()
+    base = {"enabled": False, "current": APP_VERSION}
+    if not url:
+        return base
+    if not url.lower().startswith(("http://", "https://")):
+        return {"enabled": False, "current": APP_VERSION, "error": "MYNOVELS_UPDATE_URL 格式不正确"}
+    try:
+        data = _fetch_update_json(url)
+    except Exception as exc:  # noqa: BLE001
+        return {"enabled": True, "current": APP_VERSION, "latest": "", "has_update": False,
+                "error": "检查更新失败：" + str(exc)[:120]}
+    if not isinstance(data, dict):
+        return {"enabled": True, "current": APP_VERSION, "latest": "", "has_update": False,
+                "error": "更新信息格式不正确"}
+    latest = str(data.get("version") or "").strip()[:40]
+    has_update = bool(latest) and _version_tuple(latest) > _version_tuple(APP_VERSION)
+    return {
+        "enabled": True,
+        "current": APP_VERSION,
+        "latest": latest,
+        "has_update": has_update,
+        "url": str(data.get("url") or "")[:500],
+        "notes": str(data.get("notes") or "")[:2000],
+    }
+
+
 def diagnostics():
     """本地体检：环境、目录、模板、提示词、备份和 AI 来源。不返回任何密钥。"""
     import platform
@@ -498,6 +543,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"book": book, "books": core.list_books()})
         if len(parts) == 2 and parts[1] == "diagnostics" and method == "GET":
             return self._json(diagnostics())
+        if len(parts) == 2 and parts[1] == "update-check" and method == "GET":
+            return self._json(check_update())
         if len(parts) == 2 and parts[1] == "reveal" and method == "POST":
             data = self._read_json()
             target = data.get("book")

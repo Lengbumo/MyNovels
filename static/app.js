@@ -3872,6 +3872,36 @@
     } catch (e) { toast(e.message, { type: 'error' }); }
   }
 
+  async function checkUpdate() {
+    let data;
+    try { data = await api('/api/update-check'); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    let body;
+    if (!data.enabled) {
+      body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。这个版本还没有配置更新地址（正式发布版会配置好），请到发布页或用户群看有没有新版本。</p>`;
+    } else if (data.error) {
+      body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。${esc(data.error)}<br>可以稍后再试，或直接到发布页看看。</p>`;
+    } else if (data.has_update) {
+      body = `<p class="modal-text">发现新版本 <b>v${esc(data.latest)}</b>（当前 v${esc(data.current)}）。</p>
+        ${data.notes ? `<pre class="update-notes">${esc(data.notes)}</pre>` : ''}
+        ${data.url ? `<p class="update-url">下载地址：<code id="updateUrlText">${esc(data.url)}</code></p>` : ''}`;
+    } else {
+      body = `<p class="modal-text">当前已经是最新版本 <b>v${esc(data.current)}</b>。</p>`;
+    }
+    const canCopy = data.enabled && !data.error && data.has_update && data.url;
+    openModal(`<h2>检查更新</h2>${body}
+      <div class="modal-actions">
+        ${canCopy ? '<button type="button" class="btn btn-ghost btn-sm" id="updateCopyBtn">复制下载地址</button>' : ''}
+        <button type="button" class="btn btn-primary" data-close>关闭</button>
+      </div>`, (root) => {
+      const btn = root.querySelector('#updateCopyBtn');
+      if (btn) btn.addEventListener('click', async () => {
+        try { await copyText(data.url); toast('已复制下载地址，去浏览器打开下载新版本'); }
+        catch (e) { toast('复制失败，请手动选中地址复制', { type: 'error' }); }
+      });
+    }, { className: 'modal-card-update', focusFirst: false });
+  }
+
   async function showDiagnostics() {
     let data;
     try { data = await api('/api/diagnostics'); }
@@ -3916,6 +3946,7 @@
           <button type="button" class="btn btn-ghost btn-sm" id="openLibraryBtn"><svg class="icon"><use href="#i-folder"/></svg>我的书架文件夹</button>
           <button type="button" class="btn btn-ghost btn-sm" id="helpSampleBtn"><svg class="icon"><use href="#i-book"/></svg>示例项目</button>
           <button type="button" class="btn btn-ghost btn-sm" id="diagnosticsBtn">诊断工具</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="checkUpdateBtn">检查更新</button>
           <button type="button" class="btn btn-ghost btn-sm" id="shutdownBtn">退出写作台</button>
         </div>
         <button type="button" class="btn btn-primary btn-sm" data-close>知道了</button>
@@ -3925,6 +3956,7 @@
       });
       root.querySelector('#helpSampleBtn').addEventListener('click', createSampleBook);
       root.querySelector('#diagnosticsBtn').addEventListener('click', showDiagnostics);
+      root.querySelector('#checkUpdateBtn').addEventListener('click', checkUpdate);
       root.querySelector('#shutdownBtn').addEventListener('click', () => {
         openModal(`<h2>要退出写作台了吗？</h2>
           <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「墨案」就能接着写。</p>
@@ -4141,7 +4173,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate, showTrash };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook, showIdeaModal, showStoryMap, showSnippets, applyTaskTemplate, showTrash, checkUpdate };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
