@@ -1310,9 +1310,9 @@
     const cur = currentAiProvider();
     if (!cur) { el.textContent = '选一个可用的 AI 来源，或者打开「AI 设置」重新识别。'; return; }
     if (cur.kind === 'api') {
-      el.textContent = `用自定义 API（${cur.model}）直接写；密钥只在本机使用，结果会先放进上面的框里。`;
+      el.textContent = `用自定义 API（${cur.model}）直接写；自动带入创作总控规则，密钥只在本机使用。`;
     } else {
-      el.textContent = `用本机已登录的 ${cur.label} 直接写（约几十秒，会消耗额度），结果会先放进上面的框里。`;
+      el.textContent = `用本机已登录的 ${cur.label} 直接写（会消耗额度）；自动带入创作总控规则与当前任务模式。`;
     }
   }
 

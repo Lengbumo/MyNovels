@@ -3,3 +3,7 @@
 我的书架
 
 .runtime
+.DS_Store
+.idea/
+__pycache__/
+*.pyc

@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import core  # noqa: E402
+import writing_control  # noqa: E402
 
 
 class CoreTestBase(unittest.TestCase):
@@ -59,6 +60,18 @@ class BookTests(CoreTestBase):
         self.assertEqual(book["name"], "雨夜来信")
         with self.assertRaises(core.UserError):
             core.create_book(title="雨夜来信")
+
+    def test_new_book_templates_include_extended_archive_fields(self):
+        self.make_book()
+        bdir = core.LIB_DIR / "测试之书"
+        bible = (bdir / "00-总纲与世界观.md").read_text(encoding="utf-8")
+        chars = (bdir / "01-人物状态卡.md").read_text(encoding="utf-8")
+        rules = (bdir / "05-写作规则.md").read_text(encoding="utf-8")
+        for needle in ("## 地点与势力", "### 关键地点", "### 主要势力", "## 关键物品与能力"):
+            self.assertIn(needle, bible)
+        for needle in ("核心优势", "致命弱点", "独立目标 / 利益", "## 人物关系"):
+            self.assertIn(needle, chars)
+        self.assertIn("全局创作原则", rules)
 
     def test_list_books_and_detail(self):
         self.make_book()
@@ -228,6 +241,47 @@ class WritingPackTests(CoreTestBase):
         self.assertEqual(prev["num"], 2)
         pack = core.build_writing_pack("测试之书", "outline")
         self.assertIn("策划「第 3 章」的细纲", pack["pack"])
+
+    def test_writing_pack_auto_injects_control_rules_and_mode_modules(self):
+        outline = core.build_writing_pack("测试之书", "outline")
+        text = outline["pack"]
+        for needle in (
+            "【创作总控 · 全局规则】",
+            "五项核心原则",
+            "【创作总控 · 当前任务模式】",
+            "## 3. 大纲模式",
+            "## B. 爽点与节奏模块",
+            "## C. 连续性校验模块",
+        ):
+            self.assertIn(needle, text)
+        labels = [s["label"] for s in outline["sources"]]
+        for label in (
+            "创作总控·全局规则",
+            "创作总控·大纲模式",
+            "创作总控·爽点与节奏",
+            "创作总控·连续性校验",
+        ):
+            self.assertIn(label, labels)
+
+        cont = core.build_writing_pack("测试之书", "continue", path=self.ch["path"])
+        self.assertIn("## 4. 正文模式", cont["pack"])
+        self.assertIn("## C. 连续性校验模块", cont["pack"])
+        self.assertIn("创作总控·正文模式", [s["label"] for s in cont["sources"]])
+
+        polish = core.build_writing_pack("测试之书", "polish", path=self.ch["path"])
+        self.assertIn("## 7. 修改模式", polish["pack"])
+        polish_labels = [s["label"] for s in polish["sources"]]
+        self.assertIn("创作总控·修改模式", polish_labels)
+        self.assertNotIn("创作总控·审稿", polish_labels)
+
+    def test_control_guidance_gracefully_skips_missing_prompt_files(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(writing_control, "PROMPTS_DIR", Path(td) / "missing"):
+                guide = writing_control.build_control_guidance("outline")
+        self.assertEqual(guide["text"], "")
+        self.assertEqual(guide["sources"], [])
 
     def test_continue_pack_contains_current_body_and_instructions(self):
         pack = core.build_writing_pack("测试之书", "continue", path=self.ch["path"], extra="让男主发现门锁是新的")

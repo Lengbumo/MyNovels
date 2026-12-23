@@ -14,6 +14,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import writing_control
+
 BASE_DIR = Path(__file__).resolve().parent
 LIB_DIR = BASE_DIR / "我的书架"
 TRASH_DIR = BASE_DIR / "回收站"
@@ -773,6 +775,7 @@ def build_writing_pack(book, kind, path=None, extra=""):
     chapters = _list_chapters(bdir)
     meta = _book_summary(bdir)
     target_words = meta.get("target_words") or 3000
+    guide = writing_control.build_control_guidance(kind)
 
     bible_raw = _read_book_doc(bdir, "00-总纲与世界观.md")
     chars_raw = _read_book_doc(bdir, "01-人物状态卡.md")
@@ -802,6 +805,10 @@ def build_writing_pack(book, kind, path=None, extra=""):
     lines = []
     lines.append(f"你是一位资深中文小说作家兼责编，正在帮助作者创作长篇小说《{meta['title']}》。")
     lines.append("")
+    if guide["global"]:
+        lines.append("【创作总控 · 全局规则】")
+        lines.append(guide["global"])
+        lines.append("")
     lines.append(f"【本次任务：{KINDS[kind]}】")
 
     outline_target, outline_prev = _next_outline_target(chapters, meta)
@@ -835,6 +842,14 @@ def build_writing_pack(book, kind, path=None, extra=""):
         lines.append("- 去掉下面「文风与避雷」里明确禁止的 AI 腔。")
         lines.append("- 输出完整修订稿（可以直接替换原文），不要输出解释、对比或点评。")
 
+    if guide["mode"] or guide["modules"]:
+        lines.append("")
+        lines.append("【创作总控 · 当前任务模式】")
+        if guide["mode"]:
+            lines.append(guide["mode"])
+        if guide["modules"]:
+            lines.append("")
+            lines.append(guide["modules"])
     lines.append("")
     lines.append("【作者本次的补充要求】")
     lines.append((extra or "").strip() or "（无）")
@@ -916,6 +931,7 @@ def build_writing_pack(book, kind, path=None, extra=""):
     ):
         if raw.strip():
             sources.append({"path": fname, "label": label, "chars": len(raw)})
+    sources.extend(guide["sources"])
     return {
         "kind": kind,
         "kind_label": KINDS[kind],
