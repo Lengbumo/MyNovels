@@ -560,7 +560,7 @@ class ArchiveTableTests(CoreTestBase):
 
     def test_archive_overview_parses_tables(self):
         data = core.archive_overview("测试之书")
-        self.assertEqual(len(data["sources"]), 3)
+        self.assertEqual(len(data["sources"]), 4)
         headings = [t["heading"] for s in data["sources"] for t in s["tables"]]
         for name in ("关键地点", "主要势力", "关键物品与能力", "人物关系", "伏笔账本", "故事时间线"):
             self.assertIn(name, headings)
@@ -619,6 +619,69 @@ class ConsistencyTests(CoreTestBase):
         report = core.consistency_report("测试之书")
         self.assertEqual(report["issues"][0]["kind"], "ok")
         self.assertEqual(report["count"], 0)
+
+
+class PlanningTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_book()
+        self.ch1 = core.create_chapter("测试之书", "雾起西市")
+        raw = self.ch1["prefix"] + self.ch1["heading"] + "\n\n第一卷正文：雾从坊墙根慢慢涨上来。\n"
+        core.write_doc("测试之书", self.ch1["path"], raw, base_version=self.ch1["version"])
+
+    def test_volume_pack_and_apply(self):
+        pack = core.build_writing_pack("测试之书", "volume")
+        self.assertIn("卷纲", pack["pack"])
+        self.assertIn("第 1 卷", pack["pack"])
+        self.assertIn("## 3. 大纲模式", pack["pack"])
+        res = core.apply_generation("测试之书", "volume", None, "本卷目标：查清灯会案。")
+        self.assertEqual(res["path"], "07-卷章规划.md")
+        self.assertIn("## 第 1 卷 卷纲", res["body"])
+        res2 = core.apply_generation("测试之书", "volume", None, "第二卷目标：入京。")
+        self.assertIn("第 1 卷 卷纲", res2["body"])
+        self.assertIn("第 2 卷 卷纲", res2["body"])
+
+    def test_planning_overview_maps_chapters_and_beats(self):
+        core.update_table_row("测试之书", "07-卷章规划.md", "分卷规划", 0, [
+            "第 1 卷", "灯会案", "查清灯会案", "第 1 章 ~ 第 3 章", "主角被卷入", "进行中",
+        ])
+        core.update_table_row("测试之书", "07-卷章规划.md", "章节节拍", None, [
+            "第 1 章", "雾起西市", "1. 雾起；2. 遇人；3. 灯灭", "1500", "灯芯将灭", "草稿",
+        ])
+        data = core.planning_overview("测试之书")
+        self.assertEqual(len(data["volumes"]), 1)
+        self.assertEqual(data["volumes"][0]["title"], "灯会案")
+        self.assertEqual(len(data["volumes"][0]["chapters"]), 1)
+        ch = data["chapters"][0]
+        self.assertEqual(ch["volume"], "第 1 卷")
+        self.assertIn("灯芯将灭", ch["hook"])
+        self.assertIn("stats", data)
+
+    def test_writing_stats_counts_today(self):
+        core.write_doc("测试之书", self.ch1["path"], self.ch1["prefix"] + self.ch1["heading"] + "\n\n" + "今天新写的正文。" * 5 + "\n", base_version=None)
+        stats = core.writing_stats("测试之书")
+        self.assertEqual(stats["chapter_count"], 1)
+        self.assertGreater(stats["today_words"], 0)
+        self.assertEqual(stats["streak_days"], 1)
+        self.assertTrue(stats["daily"])
+
+    def test_join_continuation_removes_overlap(self):
+        a = "第一段废话。\n\n窗口外传来三声更鼓。"
+        b = "窗口外传来三声更鼓。\n\n紧接着灯灭了。"
+        joined = core.join_continuation(a, b)
+        self.assertEqual(joined.count("窗口外传来三声更鼓。"), 1)
+        self.assertIn("紧接着灯灭了。", joined)
+
+    def test_candidates_crud(self):
+        item = core.save_candidate("测试之书", self.ch1["path"], "候选一", kind="polish")
+        self.assertEqual(item["kind"], "polish")
+        lst = core.list_candidates("测试之书", self.ch1["path"])
+        self.assertEqual(len(lst), 1)
+        self.assertNotIn("text", lst[0])
+        got = core.read_candidate("测试之书", self.ch1["path"], item["id"])
+        self.assertEqual(got["text"], "候选一")
+        core.delete_candidate("测试之书", self.ch1["path"], item["id"])
+        self.assertEqual(core.list_candidates("测试之书", self.ch1["path"]), [])
 
 
 if __name__ == "__main__":

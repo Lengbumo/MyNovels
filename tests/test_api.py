@@ -125,7 +125,7 @@ class ApiTests(unittest.TestCase):
         code, data = self.request("GET", f"/api/books/{q}")
         self.assertEqual(code, 200)
         book = data["book"]
-        self.assertEqual(len(book["core"]), 6)
+        self.assertEqual(len(book["core"]), 7)
         path = "00-总纲与世界观.md"
         code, data = self.request("GET", f"/api/books/{q}/file?path=" + urllib.parse.quote(path))
         self.assertEqual(code, 200)
@@ -568,6 +568,73 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(code, 200, cons)
         self.assertIn("issues", cons)
         self.assertEqual(cons["issues"][0]["kind"], "ok")
+
+    def test_m4_planning_stats_and_candidates_over_http(self):
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+        code, data = self.request("GET", f"/api/books/{q}/planning")
+        self.assertEqual(code, 200, data)
+        self.assertIn("volumes", data)
+        code, data = self.request("GET", f"/api/books/{q}/stats")
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data["chapter_count"], 0)
+        code, data = self.request("POST", f"/api/books/{q}/chapters", {"title": "雾起西市"})
+        doc = data["doc"]
+        raw = doc["prefix"] + doc["heading"] + "\n\n正文一段内容。\n"
+        self.request("PUT", f"/api/books/{q}/file", {"path": doc["path"], "text": raw, "base_version": doc["version"]})
+        code, cand = self.request("POST", f"/api/books/{q}/candidates", {
+            "path": doc["path"], "text": "候选稿内容", "kind": "polish", "label": "润色候选",
+        })
+        self.assertEqual(code, 200, cand)
+        cid = cand["candidate"]["id"]
+        code, lst = self.request("GET", f"/api/books/{q}/candidates?path=" + urllib.parse.quote(doc["path"]))
+        self.assertEqual(code, 200, lst)
+        self.assertEqual(len(lst["items"]), 1)
+        code, one = self.request(
+            "GET",
+            f"/api/books/{q}/candidate?path=" + urllib.parse.quote(doc["path"]) + "&id=" + cid,
+        )
+        self.assertEqual(code, 200, one)
+        self.assertEqual(one["text"], "候选稿内容")
+        code, res = self.request("POST", f"/api/books/{q}/candidates/delete", {"path": doc["path"], "id": cid})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["items"], [])
+        # 卷纲
+        code, res = self.request("POST", f"/api/books/{q}/apply", {"kind": "volume", "text": "第一卷卷纲：查清灯会案。"})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["result"]["path"], "07-卷章规划.md")
+        self.assertIn("第 1 卷 卷纲", res["result"]["body"])
+
+    def test_ai_stream_multi_segment_continue(self):
+        from unittest.mock import patch
+        name = self.make_book()
+        q = urllib.parse.quote(name)
+        code, data = self.request("POST", f"/api/books/{q}/chapters", {"title": "雾起西市"})
+        doc = data["doc"]
+        raw = doc["prefix"] + doc["heading"] + "\n\n" + "开头一段内容。" * 3 + "\n"
+        self.request("PUT", f"/api/books/{q}/file", {"path": doc["path"], "text": raw, "base_version": doc["version"]})
+        calls = []
+
+        def fake_stream(engine, prompt, cwd, on_event, timeout=600, cancel=None):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return {"text": "第一段续写结尾在这里。", "thinking": "", "usage": {"total_tokens": 5}}
+            return {"text": "第一段续写结尾在这里。\n\n第二段续写开始。", "thinking": "", "usage": {"total_tokens": 7}}
+
+        with patch.object(appmod.engines, "status", return_value=self.AI_FAKE), \
+             patch.object(appmod.engines, "stream_engine", side_effect=fake_stream):
+            code, events = self.stream_request(
+                f"/api/books/{q}/ai/stream",
+                {"kind": "continue", "path": doc["path"], "engine": "codex", "segments": 2},
+            )
+        self.assertEqual(code, 200, events)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("第一段续写结尾在这里。", calls[1])
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["text"].count("第一段续写结尾在这里。"), 1)
+        self.assertIn("第二段续写开始。", events[-1]["text"])
+        self.assertEqual(events[-1]["usage"].get("total_tokens"), 12)
+        self.assertTrue(any(e.get("type") == "segment" for e in events))
 
     def test_unknown_book_404_and_bad_json_400(self):
         code, data = self.request("GET", "/api/books/" + urllib.parse.quote("不存在的书"))

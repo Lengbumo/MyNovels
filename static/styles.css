@@ -1008,3 +1008,58 @@ h1, h2, h3, p { margin: 0; }
 .cons-item { font-size: 13px; line-height: 1.7; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); }
 .cons-item.is-warn { border-color: rgba(178, 58, 44, .35); background: rgba(178, 58, 44, .07); color: var(--seal); }
 .cons-item.is-ok { border-color: rgba(47, 82, 69, .3); background: var(--accent-soft); color: var(--accent); }
+
+/* =====================================================================
+   M4：卷章看板 / 候选稿 / 常用指令
+   ===================================================================== */
+.snippet-row { display: flex; justify-content: flex-end; margin-top: -2px; }
+.snippet-btn { font-size: 11.5px; }
+
+.modal-card.modal-card-board { width: min(820px, calc(100vw - 32px)); }
+.modal-grow { flex: 1; }
+.board-stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
+.board-stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 9px 8px; text-align: center; }
+.board-stat b { display: block; font-family: var(--font-serif); font-size: 18px; color: var(--ink); }
+.board-stat span { font-size: 11px; color: var(--ink-3); }
+.board-body { max-height: 50vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
+.board-vol { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); padding: 11px 13px; }
+.board-vol-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.board-vol-head b { font-size: 14px; }
+.board-vol-status { font-size: 11px; color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 1px 6px; margin-left: 6px; }
+.board-vol-range { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.board-vol-goal { font-size: 12.5px; color: var(--ink-2); line-height: 1.7; margin: 6px 0 4px; }
+.board-ch { padding: 8px 0; border-top: 1px dashed var(--line); }
+.board-ch-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.board-ch-num { font-family: var(--font-mono); font-size: 11.5px; color: var(--seal); }
+.board-ch-title { font-size: 13.5px; color: var(--ink); }
+.board-ch-meta { font-size: 11.5px; color: var(--ink-3); }
+.board-ch-actions { margin-left: auto; display: flex; gap: 8px; }
+.board-ch-beats { font-size: 12px; line-height: 1.65; color: var(--ink-2); margin-top: 4px; white-space: pre-wrap; }
+.board-hook { color: var(--seal); }
+.board-actions { align-items: center; }
+
+.modal-card.modal-card-cand { width: min(640px, calc(100vw - 32px)); }
+.cand-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
+.cand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.cand-meta { display: flex; flex-direction: column; gap: 2px; font-size: 13px; min-width: 0; }
+.cand-meta span { font-size: 11.5px; color: var(--ink-3); }
+.cand-actions { display: flex; gap: 6px; flex: none; }
+
+.modal-card.modal-card-snippet { width: min(620px, calc(100vw - 32px)); }
+.snippet-list { display: flex; flex-direction: column; gap: 8px; max-height: 38vh; overflow-y: auto; margin-bottom: 12px; }
+.snippet-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.snippet-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; }
+.snippet-meta span { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+.snippet-actions { display: flex; gap: 6px; flex: none; }
+.snippet-form { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.snippet-form input, .snippet-form textarea {
+  width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper);
+  padding: 8px 10px; font-size: 13px; color: var(--ink); outline: none; font-family: inherit;
+}
+.snippet-form input:focus, .snippet-form textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.snippet-form .btn { align-self: flex-start; }
+
+@media (max-width: 720px) {
+  .board-stats { grid-template-columns: repeat(3, 1fr); }
+  .cand-row, .snippet-item { flex-direction: column; align-items: flex-start; }
+}

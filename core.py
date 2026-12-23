@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import difflib
+import json
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ CORE_FILES = [
     ("03-当前进度.md", "当前进度"),
     ("05-写作规则.md", "写作规则"),
     ("06-章节摘要.md", "章节摘要"),
+    ("07-卷章规划.md", "卷章规划"),
 ]
 PACK_BUDGET_CHARS = 16000
 CHAPTER_DIR = "04-正文"
@@ -55,6 +57,7 @@ KINDS = {
     "summary": "生成本章摘要",
     "archive": "提取档案变更候选",
     "resume": "生成续写恢复包",
+    "volume": "出分卷卷纲",
 }
 REWRITE_ACTIONS = {
     "expand": "扩写",
@@ -556,8 +559,19 @@ def write_doc(book, rel, text, base_version=None):
     if base_version not in (None, "", 0, "0") and path.exists():
         if str(base_version) != str(current):
             raise Conflict("这个文件刚刚在别处被改过了。请先重新载入最新内容，再决定要不要覆盖。")
+    before_words = 0
+    if rel_norm.startswith(CHAPTER_DIR + "/") and path.exists():
+        try:
+            before_words = count_words(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:
+            before_words = 0
     _backup_before_write(book, rel_norm, path)
     _atomic_write(path, text)
+    if rel_norm.startswith(CHAPTER_DIR + "/"):
+        try:
+            _record_words(book, rel_norm, before_words, count_words(text))
+        except Exception:  # noqa: BLE001
+            pass
     payload = _doc_payload(book, rel_norm, path)
     return payload
 
@@ -688,6 +702,60 @@ def _upsert_ai_section(raw, marker, section):
         if key in parts:
             out = out.rstrip() + "\n\n" + parts[key].strip() + "\n"
     return out
+
+
+_VOLUME_SECTION_RE = re.compile(r"^## 第 (\d+) 卷 卷纲[^\n]*\n", re.M)
+
+
+def _next_volume_num(bdir):
+    """下一个还没规划卷纲的卷号：看「第 N 卷 卷纲」和分卷规划里已填卷名的行。"""
+    nums = []
+    raw = _read_book_doc(bdir, "07-卷章规划.md")
+    _, body = parse_frontmatter(raw)
+    nums.extend(int(m.group(1)) for m in re.finditer(r"^## 第\s*(\d+)\s*卷 卷纲", body, re.M))
+    tables = parse_markdown_tables(body)
+    vol_table = next((t for t in tables if "分卷" in (t["heading"] or "")), None)
+    if vol_table:
+        for row in vol_table["rows"]:
+            cells = (row + [""] * 6)[:6]
+            if cells[1].strip():
+                n = _first_int(cells[0], 0)
+                if n:
+                    nums.append(n)
+    return (max(nums) + 1) if nums else 1
+
+
+def _upsert_volume_outline(raw, num, section):
+    raw = raw or ""
+    matches = list(_VOLUME_SECTION_RE.finditer(raw))
+    base = raw[:matches[0].start()].rstrip() if matches else raw.rstrip()
+    blocks = {}
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
+        blocks[int(m.group(1))] = raw[m.start():end].strip()
+    blocks[int(num)] = section.strip()
+    out = base
+    for key in sorted(blocks):
+        out = out.rstrip() + "\n\n" + blocks[key].strip() + "\n"
+    return out
+
+
+def join_continuation(prev, new):
+    """把分段续写的两段拼起来；如果后一段开头重复了前一段结尾，自动去掉重叠。"""
+    a = (prev or "").rstrip()
+    b = (new or "").strip()
+    if not a:
+        return b
+    if not b:
+        return a
+    overlap = 0
+    max_k = min(len(a), len(b), 240)
+    for k in range(max_k, 7, -1):
+        if a.endswith(b[:k]):
+            overlap = k
+            break
+    tail = b[overlap:].lstrip()
+    return (a + "\n\n" + tail).strip() if tail else a
 
 
 _SUMMARY_SECTION_RE = re.compile(r"^## 第 (\d+) 章[^\n]*\n", re.M)
@@ -904,7 +972,7 @@ def _apply_pack_budget(pack, budget=PACK_BUDGET_CHARS):
     return rebuild(), trimmed
 
 
-def build_writing_pack(book, kind, path=None, extra="", selection="", action=""):
+def build_writing_pack(book, kind, path=None, extra="", selection="", action="", volume=0, draft_tail=""):
     if kind not in KINDS:
         raise UserError("不认识的写作任务")
     bdir = _book_dir(book)
@@ -919,12 +987,14 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
     progress_raw = _read_book_doc(bdir, "03-当前进度.md")
     rules_raw = _read_book_doc(bdir, "05-写作规则.md")
     summary_raw = _read_book_doc(bdir, "06-章节摘要.md")
+    plan_raw = _read_book_doc(bdir, "07-卷章规划.md")
     _, bible_body = parse_frontmatter(bible_raw)
     _, chars_body = parse_frontmatter(chars_raw)
     _, ledger_body = parse_frontmatter(ledger_raw)
     _, progress_body = parse_frontmatter(progress_raw)
     _, rules_body = parse_frontmatter(rules_raw)
     _, summary_body = parse_frontmatter(summary_raw)
+    _, plan_body = parse_frontmatter(plan_raw)
 
     current = None
     if path:
@@ -1011,6 +1081,12 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         lines.append("要求：")
         lines.append("- 依次包含：小说名称与一句话梗概；当前卷、章节与剧情阶段；全书主线和当前主要冲突；已完成剧情摘要；当前人物状态与关系；时间线、地点、关键物品和能力；未解决伏笔；近期与中期计划；文风与禁止项；下一章详细创作指令。")
         lines.append("- 只使用档案与已确认内容，缺失处明确标注，不补造；精简到可以直接放进新对话。")
+    elif kind == "volume":
+        vol_num = _int(volume, 0) or _next_volume_num(bdir)
+        lines.append(f"请为《{meta['title']}》策划「第 {vol_num} 卷」的卷纲，不要写正文。")
+        lines.append("要求：")
+        lines.append("- 写清：本卷阶段目标、核心冲突、关键事件、中段转折、卷高潮、阶段结局、人物成长、伏笔埋设与回收、下一卷引子。")
+        lines.append("- 只输出卷纲本身，不要解释思路，不要复述档案；未确认的内容标成「建议/待确认」。")
     else:  # polish
         if current is None:
             raise UserError("润色只能用在正文章节上，请先在左侧选中一个章节")
@@ -1062,6 +1138,10 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
                 lines.append("===== 近期章节摘要 =====")
                 lines.append(recent)
                 lines.append("")
+        if plan_body.strip():
+            lines.append("===== 07 卷章规划 =====")
+            lines.append(plan_body.strip())
+            lines.append("")
 
     if rules_body.strip():
         lines.append("===== 05 作者写作规则 =====")
@@ -1081,7 +1161,14 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         _, _, cur_body = _split_chapter_raw(cur_raw)
         if cur_body.strip():
             lines.append(f"===== 当前章节已写内容（第 {current['num']} 章 {current['title']}） =====")
-            lines.append(cur_body.strip())
+            body_for_pack = cur_body.strip()
+            if (draft_tail or "").strip():
+                body_for_pack += "\n\n" + draft_tail.strip()
+            lines.append(body_for_pack)
+            lines.append("")
+        elif (draft_tail or "").strip():
+            lines.append(f"===== 当前章节已写内容（第 {current['num']} 章 {current['title']}） =====")
+            lines.append(draft_tail.strip())
             lines.append("")
         else:
             prev = [c for c in chapters if c["num"] and c["num"] < current["num"]]
@@ -1125,7 +1212,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         lines.append(f"===== 当前章节正文（第 {current['num']} 章 {current['title']}） =====")
         lines.append(cur_body.strip() or "（这一章还没有正文）")
         lines.append("")
-    elif kind == "resume":
+    elif kind in ("resume", "volume"):
         pass
 
     pack, trimmed = _apply_pack_budget("\n".join(lines).strip() + "\n")
@@ -1137,6 +1224,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="")
         ("03-当前进度.md", "当前进度", progress_raw),
         ("05-写作规则.md", "写作规则", rules_raw),
         ("06-章节摘要.md", "章节摘要", summary_raw),
+        ("07-卷章规划.md", "卷章规划", plan_raw),
     ):
         if raw.strip():
             sources.append({"path": fname, "label": label, "chars": len(raw)})
@@ -1182,6 +1270,18 @@ def apply_generation(book, kind, path, text, target=None):
         new_raw = _upsert_outline_section(raw, section)
         prev = _read_book_doc(bdir, "03-当前进度.md")
         return write_doc(book, "03-当前进度.md", new_raw, None) | {"prev_text": prev, "applied": "outline", "target_chapter": target_num}
+
+    if kind == "volume":
+        vol_num = _int(target, 0) or _next_volume_num(bdir)
+        raw = _read_book_doc(bdir, "07-卷章规划.md")
+        if not raw.strip():
+            tpl = TEMPLATE_DIR / "07-卷章规划.md"
+            raw = _render_template("07-卷章规划.md", {"BOOK_TITLE": book}) if tpl.is_file() else "# 卷章规划\n"
+        section = f"## 第 {vol_num} 卷 卷纲\n\n{text}\n"
+        new_raw = _upsert_volume_outline(raw, vol_num, section)
+        return write_doc(book, "07-卷章规划.md", new_raw, None) | {
+            "prev_text": raw, "applied": "volume", "target_volume": vol_num,
+        }
 
     if kind == "resume":
         raw = _read_book_doc(bdir, "03-当前进度.md")
@@ -1482,6 +1582,7 @@ def archive_overview(book):
         ("00-总纲与世界观.md", "总纲与世界观"),
         ("01-人物状态卡.md", "人物状态卡"),
         ("02-伏笔与时间线.md", "伏笔与时间线"),
+        ("07-卷章规划.md", "卷章规划"),
     ):
         raw = _read_book_doc(bdir, fname)
         _, body = parse_frontmatter(raw)
@@ -1598,3 +1699,212 @@ def consistency_report(book):
     if not issues:
         issues.append({"level": "ok", "kind": "ok", "message": "没有发现明显的一致性问题。"})
     return {"issues": issues, "count": len([i for i in issues if i["level"] != "ok"])}
+
+
+# --------------------------------------------------------------------------
+# M4：卷章看板 / 写作统计 / 候选稿夹
+# --------------------------------------------------------------------------
+
+def _first_int(text, default=0):
+    m = re.search(r"\d+", str(text or ""))
+    return int(m.group()) if m else default
+
+
+def _parse_chapter_range(text):
+    nums = re.findall(r"\d+", text or "")
+    if len(nums) >= 2:
+        a, b = int(nums[0]), int(nums[1])
+        return (a, b) if a <= b else (b, a)
+    if len(nums) == 1:
+        n = int(nums[0])
+        return (n, n)
+    return None
+
+
+def planning_overview(book):
+    """卷章看板数据：分卷规划 + 章节节拍 + 实际章节进度。"""
+    bdir = _book_dir(book)
+    chapters = _list_chapters(bdir)
+    raw = _read_book_doc(bdir, "07-卷章规划.md")
+    _, body = parse_frontmatter(raw)
+    tables = parse_markdown_tables(body)
+    vol_table = next((t for t in tables if "分卷" in (t["heading"] or "")), None)
+    beat_table = next((t for t in tables if "节拍" in (t["heading"] or "")), None)
+
+    volumes = []
+    for row in (vol_table["rows"] if vol_table else []):
+        cells = (row + [""] * 6)[:6]
+        if not any(c.strip() for c in cells):
+            continue
+        volumes.append({
+            "label": cells[0], "title": cells[1], "goal": cells[2],
+            "range": cells[3], "conflict": cells[4], "status": cells[5] or "规划中",
+            "range_nums": _parse_chapter_range(cells[3]),
+        })
+
+    beats = {}
+    for row in (beat_table["rows"] if beat_table else []):
+        cells = (row + [""] * 6)[:6]
+        num = _first_int(cells[0], 0)
+        if not num:
+            continue
+        beats[num] = {
+            "title": cells[1], "beats": cells[2],
+            "target_words": _first_int(cells[3], 0), "hook": cells[4], "status": cells[5],
+        }
+
+    out_chapters = []
+    for c in chapters:
+        num = c.get("num") or 0
+        vol_label = None
+        for v in volumes:
+            rng = v["range_nums"]
+            if rng and rng[0] <= num <= rng[1]:
+                vol_label = v["label"]
+                break
+        b = beats.get(num) or {}
+        out_chapters.append({
+            "num": num, "title": c["title"], "path": c["path"], "words": c["words"],
+            "status": c["status"], "volume": vol_label, "beats": b.get("beats", ""),
+            "hook": b.get("hook", ""), "target_words": b.get("target_words") or 0,
+        })
+
+    for v in volumes:
+        rng = v.pop("range_nums", None)
+        v["chapters"] = [c for c in out_chapters if rng and rng[0] <= c["num"] <= rng[1]]
+    unassigned = [c for c in out_chapters if not c["volume"]]
+    return {
+        "volumes": volumes,
+        "chapters": out_chapters,
+        "unassigned": unassigned,
+        "stats": writing_stats(book),
+    }
+
+
+def _stats_path():
+    return BACKUP_DIR.parent / ".runtime" / "writing-stats.json"
+
+
+def _load_stats():
+    try:
+        data = json.loads(_stats_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_stats(data):
+    try:
+        path = _stats_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _record_words(book, rel, before_words, after_words):
+    if not rel.startswith(CHAPTER_DIR + "/"):
+        return
+    delta = int(after_words) - int(before_words)
+    if delta <= 0:
+        return
+    date = datetime.date.today().isoformat()
+    data = _load_stats()
+    book_data = data.setdefault(book, {})
+    book_data[date] = int(book_data.get(date, 0)) + delta
+    cutoff = (datetime.date.today() - datetime.timedelta(days=90)).isoformat()
+    for d in list(book_data):
+        if d < cutoff:
+            book_data.pop(d, None)
+    _save_stats(data)
+
+
+def writing_stats(book):
+    bdir = _book_dir(book)
+    chapters = _list_chapters(bdir)
+    meta = _book_summary(bdir)
+    total_words = sum(c.get("words", 0) for c in chapters)
+    done = sum(1 for c in chapters if c.get("status") == "定稿")
+    target = (meta.get("target_words") or 3000) * max(len(chapters), 1)
+    data = _load_stats().get(book, {})
+    today = datetime.date.today().isoformat()
+    today_words = int(data.get(today, 0))
+    day = datetime.date.today()
+    if int(data.get(day.isoformat(), 0)) <= 0:
+        day -= datetime.timedelta(days=1)
+    streak = 0
+    while int(data.get(day.isoformat(), 0)) > 0:
+        streak += 1
+        day -= datetime.timedelta(days=1)
+    daily = [{"date": k, "words": int(v)} for k, v in sorted(data.items())[-14:]]
+    return {
+        "total_words": total_words,
+        "chapter_count": len(chapters),
+        "done_chapters": done,
+        "target_words": target,
+        "completion": min(100, round(total_words * 100 / target)) if target else 0,
+        "today_words": today_words,
+        "streak_days": streak,
+        "daily": daily,
+    }
+
+
+CANDIDATE_LIMIT = 20
+
+
+def _candidate_file(book, rel):
+    rel_norm = "/".join(_rel_parts(rel))
+    return BACKUP_DIR.parent / ".runtime" / "candidates" / book / (rel_norm.replace("/", "__") + ".json")
+
+
+def _load_candidates(book, rel):
+    try:
+        data = json.loads(_candidate_file(book, rel).read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_candidates(book, rel, items):
+    path = _candidate_file(book, rel)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(items[-CANDIDATE_LIMIT:], ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def save_candidate(book, rel, text, kind="polish", label="", selection="", action=""):
+    _doc_path(book, rel)
+    clean = clean_ai_text(text)
+    if not clean.strip():
+        raise UserError("候选稿内容为空")
+    items = _load_candidates(book, rel)
+    cid = "c%x" % int(datetime.datetime.now().timestamp() * 1000)
+    item = {
+        "id": cid, "ts": now_iso(), "kind": kind if kind in KINDS else "polish",
+        "label": label or KINDS.get(kind, "候选稿"), "chars": len(clean),
+        "text": clean, "selection": selection or "", "action": action or "",
+    }
+    items.append(item)
+    _save_candidates(book, rel, items)
+    return item
+
+
+def list_candidates(book, rel):
+    _doc_path(book, rel)
+    items = _load_candidates(book, rel)
+    return [{k: v for k, v in it.items() if k != "text"} for it in reversed(items)]
+
+
+def read_candidate(book, rel, cid):
+    for it in _load_candidates(book, rel):
+        if it.get("id") == cid:
+            return it
+    raise NotFound("找不到这份候选稿")
+
+
+def delete_candidate(book, rel, cid):
+    items = _load_candidates(book, rel)
+    kept = [it for it in items if it.get("id") != cid]
+    if len(kept) == len(items):
+        raise NotFound("找不到这份候选稿")
+    _save_candidates(book, rel, kept)
+    return {"ok": True}

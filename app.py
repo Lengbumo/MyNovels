@@ -402,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(core.build_writing_pack(
                     name, data.get("kind", "outline"), data.get("path"),
                     data.get("extra", ""), selection=data.get("selection", ""),
-                    action=data.get("action", ""),
+                    action=data.get("action", ""), volume=data.get("volume", 0),
                 ))
             if rest == ["preview"] and method == "POST":
                 data = self._read_json()
@@ -423,6 +423,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"result": result, "book": core.get_book(name)})
             if rest == ["archive"] and method == "GET":
                 return self._json(core.archive_overview(name))
+            if rest == ["planning"] and method == "GET":
+                return self._json(core.planning_overview(name))
+            if rest == ["stats"] and method == "GET":
+                return self._json(core.writing_stats(name))
+            if rest == ["candidates"] and method == "GET":
+                rel = (query.get("path") or [""])[0]
+                return self._json({"items": core.list_candidates(name, rel)})
+            if rest == ["candidate"] and method == "GET":
+                rel = (query.get("path") or [""])[0]
+                cid = (query.get("id") or [""])[0]
+                return self._json(core.read_candidate(name, rel, cid))
+            if rest == ["candidates"] and method == "POST":
+                data = self._read_json()
+                rel = data.get("path", "")
+                cand = core.save_candidate(
+                    name, rel, data.get("text", ""), kind=data.get("kind", "polish"),
+                    label=data.get("label", ""), selection=data.get("selection", ""),
+                    action=data.get("action", ""),
+                )
+                meta = {k: v for k, v in cand.items() if k != "text"}
+                return self._json({"candidate": meta, "items": core.list_candidates(name, rel)})
+            if rest == ["candidates", "delete"] and method == "POST":
+                data = self._read_json()
+                rel = data.get("path", "")
+                core.delete_candidate(name, rel, data.get("id", ""))
+                return self._json({"ok": True, "items": core.list_candidates(name, rel)})
             if rest == ["table-row"] and method == "POST":
                 data = self._read_json()
                 doc = core.update_table_row(
@@ -474,7 +500,14 @@ class Handler(BaseHTTPRequestHandler):
         pack = core.build_writing_pack(
             name, kind, data.get("path"), data.get("extra", ""),
             selection=data.get("selection", ""), action=data.get("action", ""),
+            volume=data.get("volume", 0),
         )
+        segments = 1
+        if kind == "continue":
+            try:
+                segments = max(1, min(int(data.get("segments") or 1), 4))
+            except (TypeError, ValueError):
+                segments = 1
         run_id = str(data.get("run_id") or "").strip()[:100]
         task_id = run_id or ("t%x" % int(time.time() * 1000))
         self._start_stream()
@@ -491,13 +524,43 @@ class Handler(BaseHTTPRequestHandler):
             "sources": [s.get("label") for s in pack.get("sources", [])],
         }):
             cancel.set()
-        try:
+        cwd = str(core.get_book_path(name, ""))
+
+        def call_engine(prompt_text):
             if engine == "api":
                 target = ai_config.get_api_target()
-                result = api_ai.stream_chat(target, pack["pack"], on_event, timeout=engines.AI_TIMEOUT, cancel=cancel)
+                return api_ai.stream_chat(target, prompt_text, on_event, timeout=engines.AI_TIMEOUT, cancel=cancel)
+            return engines.stream_engine(engine, prompt_text, cwd, on_event, cancel=cancel)
+
+        try:
+            if segments > 1:
+                combined_text = ""
+                combined_thinking = ""
+                usage_total = {}
+                for i in range(segments):
+                    if cancel.is_set():
+                        break
+                    self._stream_event({"type": "segment", "index": i + 1, "total": segments})
+                    if i == 0:
+                        prompt_text = pack["pack"]
+                    else:
+                        prompt_text = core.build_writing_pack(
+                            name, kind, data.get("path"), data.get("extra", ""),
+                            selection=data.get("selection", ""), action=data.get("action", ""),
+                            volume=data.get("volume", 0), draft_tail=combined_text,
+                        )["pack"]
+                    seg_res = call_engine(prompt_text) or {}
+                    seg_text = (seg_res.get("text") or "").strip()
+                    combined_text = core.join_continuation(combined_text, seg_text)
+                    seg_think = (seg_res.get("thinking") or "").strip()
+                    if seg_think:
+                        combined_thinking = (combined_thinking + "\n" + seg_think).strip()
+                    for k, v in (seg_res.get("usage") or {}).items():
+                        if isinstance(v, (int, float)):
+                            usage_total[k] = usage_total.get(k, 0) + v
+                result = {"text": combined_text, "thinking": combined_thinking, "usage": usage_total}
             else:
-                cwd = str(core.get_book_path(name, ""))
-                result = engines.stream_engine(engine, pack["pack"], cwd, on_event, cancel=cancel)
+                result = call_engine(pack["pack"])
             if not cancel.is_set():
                 duration_ms = int((time.monotonic() - started) * 1000)
                 text_out = result.get("text", "")

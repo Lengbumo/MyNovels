@@ -12,6 +12,7 @@ MODE_ALIASES = {
     "polish": "revision",
     "rewrite": "revision",
     "summary": "archive",
+    "volume": "outline",
 }
 
 MODE_SPECS = {

@@ -161,6 +161,7 @@
     summary: { apply: '存进《章节摘要》', confirm: { title: '把章节摘要存进《章节摘要》？', text: '会写入《章节摘要》里对应这一章的卡片，下次写后续章节时写作包会自动带上最近几章。', ok: '存进《章节摘要》' } },
     archive: { apply: '存进《当前进度》', confirm: { title: '把档案变更候选存进《当前进度》？', text: '只会保存为「AI 档案变更候选」清单，不会自动改你的档案；你看过再手动更新。', ok: '存进《当前进度》' } },
     resume: { apply: '存进《当前进度》', confirm: { title: '把续写恢复包存进《当前进度》？', text: '会作为「AI 续写恢复包」附在《当前进度》末尾，方便下次开新对话时直接粘贴。', ok: '存进《当前进度》' } },
+    volume: { apply: '存进《卷章规划》', confirm: { title: '把卷纲存进《卷章规划》？', text: '会写入《卷章规划》里对应卷的「卷纲」段落，写后续章节时写作包会自动带上。', ok: '存进《卷章规划》' } },
   };
   const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔' };
   const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写' };
@@ -347,6 +348,7 @@
       $('#docTitle').textContent = title;
       actions.innerHTML = `
         <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="candidatesBtn" title="查看保存过的候选稿"><svg class="icon"><use href="#i-copy"/></svg><span class="long-label">候选稿</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="renameBtn"><svg class="icon"><use href="#i-pencil"/></svg><span class="long-label">改标题</span></button>
         <button type="button" class="btn ${status === '定稿' ? 'btn-ghost' : 'btn-primary'} btn-sm" id="completeBtn" ${status === '定稿' ? 'disabled' : ''}><svg class="icon"><use href="#i-check"/></svg>${status === '定稿' ? '已定稿' : '完成本章'}</button>`;
     } else {
@@ -354,6 +356,7 @@
       $('#docKind').textContent = '书稿档案 · 直接改字就行';
       $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
       actions.innerHTML = `
+        <button type="button" class="btn btn-ghost btn-sm" id="planningBoardBtn" title="分卷、章节节拍与进度看板"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">卷章看板</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="archiveOverviewBtn" title="把档案里的表格整理成表单来改"><svg class="icon"><use href="#i-thread"/></svg><span class="long-label">档案总览</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="consistencyBtn" title="检查过期伏笔、状态落后和缺失摘要"><svg class="icon"><use href="#i-check"/></svg><span class="long-label">一致性检查</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史版本</span></button>`;
@@ -1255,7 +1258,7 @@
   }
 
   function userCanUse(kind) {
-    if (kind === 'outline' || kind === 'resume') return true;
+    if (kind === 'outline' || kind === 'resume' || kind === 'volume') return true;
     return !!(state.doc && state.doc.is_chapter);
   }
 
@@ -1947,6 +1950,7 @@
         : kind === 'summary' ? '章节摘要已存进《章节摘要》'
         : kind === 'archive' ? '档案变更候选已存进《当前进度》'
         : kind === 'resume' ? '续写恢复包已存进《当前进度》'
+        : kind === 'volume' ? '卷纲已存进《卷章规划》'
         : kind === 'continue' ? '已经接到本章末尾啦'
         : kind === 'rewrite' ? '选中的片段已经替换好啦'
         : '润色稿已替换正文，原稿备份好了';
@@ -1999,6 +2003,7 @@
     if (kind === 'summary') return { running: '正在生成这一章的摘要卡', done: '摘要卡写好了', failed: '这一章没总结成' };
     if (kind === 'archive') return { running: '正在提取档案变更候选', done: '变更候选写好了', failed: '没能提取变更候选' };
     if (kind === 'resume') return { running: '正在整理续写恢复包', done: '续写恢复包写好了', failed: '没能生成续写恢复包' };
+    if (kind === 'volume') return { running: '正在策划下一卷卷纲', done: '卷纲写好了，看看这一版', failed: '卷纲没写出来' };
     if (kind === 'rewrite') {
       const label = REWRITE_LABELS[action] || '改写';
       return { running: `正在${label}选中的片段`, done: '改写好了，看看这一稿', failed: '这段没改成' };
@@ -2058,6 +2063,7 @@
       <div class="run-footer">
         <span class="run-meta" id="runMeta">已用时 0 秒</span>
         <div class="run-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="runSaveCandBtn" hidden>存为候选</button>
           <button type="button" class="btn btn-ghost btn-sm" id="runCopyBtn" hidden>复制正文</button>
           <button type="button" class="btn btn-ghost btn-sm" id="runRetryBtn" hidden>重新生成</button>
           <button type="button" class="btn btn-ghost btn-sm" id="runStopBtn">先停下</button>
@@ -2156,6 +2162,9 @@
         appendThinking(ev.delta || '');
       } else if (ev.type === 'output') {
         appendOutput(ev.delta || '');
+      } else if (ev.type === 'segment') {
+        const sub = $r('#runSub');
+        if (sub && ev.total > 1) sub.textContent = `正在写第 ${ev.index}/${ev.total} 段…`;
       } else if (ev.type === 'usage') {
         captureUsage(ev.usage);
       } else if (ev.type === 'done') {
@@ -2216,6 +2225,8 @@
       if (retryBtn) retryBtn.hidden = false;
       if (copyBtn) copyBtn.hidden = !output;
       if (acceptBtn) acceptBtn.hidden = !output;
+      const saveCandBtn = $r('#runSaveCandBtn');
+      if (saveCandBtn) saveCandBtn.hidden = !(output && payload.path && ['continue', 'polish', 'rewrite'].includes(payload.kind));
       const errorBox = $r('#runError');
       if (errorBox) errorBox.hidden = true;
       if (outputScroll) outputScroll.scrollTop = 0;
@@ -2247,6 +2258,8 @@
       if (retryBtn) retryBtn.hidden = false;
       if (copyBtn) copyBtn.hidden = !output;
       if (acceptBtn) acceptBtn.hidden = true;
+      const saveCandBtn = $r('#runSaveCandBtn');
+      if (saveCandBtn) saveCandBtn.hidden = true;
       state.assistant.busy = false;
       updateAssistantState();
     }
@@ -2273,6 +2286,8 @@
       if (retryBtn) retryBtn.hidden = false;
       if (copyBtn) copyBtn.hidden = !output;
       if (acceptBtn) acceptBtn.hidden = true;
+      const saveCandBtn = $r('#runSaveCandBtn');
+      if (saveCandBtn) saveCandBtn.hidden = true;
       state.assistant.busy = false;
       updateAssistantState();
     }
@@ -2309,6 +2324,8 @@
       if (retryBtn) retryBtn.hidden = true;
       if (copyBtn) copyBtn.hidden = true;
       if (acceptBtn) acceptBtn.hidden = true;
+      const saveCandBtn = $r('#runSaveCandBtn');
+      if (saveCandBtn) saveCandBtn.hidden = true;
     }
     function startStream() {
       if (!alive) return;
@@ -2384,6 +2401,19 @@
         const ok = await copyText(output);
         toast(ok ? '已复制成稿' : '复制失败，请手动选中复制', ok ? {} : { type: 'error' });
       });
+      root.querySelector('#runSaveCandBtn').addEventListener('click', async () => {
+        if (!output || !payload.path) return;
+        try {
+          await api(`/api/books/${encodeURIComponent(state.book.name)}/candidates`, {
+            method: 'POST',
+            body: {
+              path: payload.path, text: output, kind: payload.kind,
+              selection: payload.selection || '', action: payload.action || '',
+            },
+          });
+          toast('已存进候选稿夹，可以在章节右上角「候选稿」里对比');
+        } catch (e) { toast(e.message, { type: 'error' }); }
+      });
       root.querySelector('#runAcceptBtn').addEventListener('click', () => {
         if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
         closeModal();
@@ -2428,11 +2458,20 @@
       return;
     }
     if (state.dirty) await saveNow();
+    let segments = 1;
+    if (kind === 'continue' && state.doc && state.doc.is_chapter) {
+      const targetWords = state.book.target_words || 3000;
+      const curWords = countWordsClient(state.doc.body || '');
+      const remaining = targetWords - curWords;
+      if (remaining > 3200) segments = Math.min(4, Math.ceil(remaining / 2500));
+    }
     const payload = {
       kind,
       path: state.doc ? state.doc.path : null,
       extra: $('#extraNote').value,
       engine: provider.id,
+      segments,
+      volume: 0,
     };
     showAiRunModal(payload, provider);
   }
@@ -2713,6 +2752,199 @@
   }
 
   // ------------------------------------------------------------------
+  // 卷章看板 / 候选稿 / 常用指令（M4）
+  // ------------------------------------------------------------------
+  async function showPlanningBoard() {
+    if (!state.book) return;
+    let data;
+    try { data = await api(`/api/books/${encodeURIComponent(state.book.name)}/planning`); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const st = data.stats || {};
+    const statsHtml = `
+      <div class="board-stats">
+        <div class="board-stat"><b>${fmt(st.total_words)}</b><span>总字数</span></div>
+        <div class="board-stat"><b>${fmt(st.chapter_count)}</b><span>章节数</span></div>
+        <div class="board-stat"><b>${fmt(st.done_chapters)}</b><span>已定稿</span></div>
+        <div class="board-stat"><b>${fmt(st.completion)}%</b><span>目标完成度</span></div>
+        <div class="board-stat"><b>${fmt(st.today_words)}</b><span>今日新增</span></div>
+        <div class="board-stat"><b>${fmt(st.streak_days)}</b><span>连续写作(天)</span></div>
+      </div>`;
+    function chapterRow(c) {
+      const target = c.target_words ? ` / ${fmt(c.target_words)}` : '';
+      const beats = (c.beats || '').trim();
+      return `<div class="board-ch">
+        <div class="board-ch-main">
+          <span class="board-ch-num">${pad2(c.num)}</span>
+          <b class="board-ch-title">${esc(c.title)}</b>
+          <span class="board-ch-meta">${fmt(c.words)}${target} 字 · ${esc(c.status || '草稿')}</span>
+          <span class="board-ch-actions">
+            <button type="button" class="link-btn" data-open-path="${esc(c.path)}">打开</button>
+            <button type="button" class="link-btn" data-outline-path="${esc(c.path)}">出细纲</button>
+          </span>
+        </div>
+        ${(beats || c.hook) ? `<div class="board-ch-beats">${esc(beats)}${c.hook ? ` <span class="board-hook">钩子：${esc(c.hook)}</span>` : ''}</div>` : ''}
+      </div>`;
+    }
+    const volHtml = (data.volumes || []).map(v => `
+      <section class="board-vol">
+        <div class="board-vol-head">
+          <div><b>${esc(v.label)}${v.title ? ' · ' + esc(v.title) : ''}</b><span class="board-vol-status">${esc(v.status || '规划中')}</span></div>
+          <span class="board-vol-range">${esc(v.range || '')}</span>
+        </div>
+        ${v.goal ? `<p class="board-vol-goal">目标：${esc(v.goal)}${v.conflict ? ' · 冲突：' + esc(v.conflict) : ''}</p>` : ''}
+        ${(v.chapters || []).length ? v.chapters.map(chapterRow).join('') : '<p class="hint">这一卷还没有对应章节。</p>'}
+      </section>`).join('');
+    const looseHtml = (data.unassigned || []).length
+      ? `<section class="board-vol"><div class="board-vol-head"><b>未归卷章节</b></div>${data.unassigned.map(chapterRow).join('')}</section>`
+      : '';
+    openModal(`<h2>卷章看板</h2>
+      <p class="modal-lede">分卷规划、章节节拍和正文进度放在一起看；点章节「打开」跳到正文，「出细纲」切到出细纲任务。</p>
+      ${statsHtml}
+      <div class="board-body" id="boardBody">${volHtml || '<p class="hint">还没有分卷规划：可以在《卷章规划》里补一行，或让 AI 出卷纲。</p>'}${looseHtml}</div>
+      <div class="modal-actions board-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="boardVolumeBtn">让 AI 出下一卷卷纲</button>
+        <span class="modal-grow"></span>
+        <button type="button" class="btn btn-ghost" data-close>关闭</button>
+      </div>`, (root) => {
+      root.querySelector('#boardBody').addEventListener('click', async (e) => {
+        const openBtn = e.target.closest('[data-open-path]');
+        const outBtn = e.target.closest('[data-outline-path]');
+        if (openBtn) { closeModal(); await openDoc(openBtn.dataset.openPath); }
+        else if (outBtn) { closeModal(); await openDoc(outBtn.dataset.outlinePath); setAsstKind('outline'); openAssistant(); }
+      });
+      root.querySelector('#boardVolumeBtn').addEventListener('click', () => {
+        closeModal(); setAsstKind('volume'); openAssistant();
+        toast('已切到「卷纲」任务：点「让 AI 直接写」或「复制写作包」');
+      });
+    }, { className: 'modal-card-board' });
+  }
+
+  async function useCandidate(cand) {
+    if (!state.doc || !state.doc.is_chapter) return;
+    const kind = cand.kind || 'polish';
+    if (kind === 'continue' || kind === 'polish') { await showDiffPreview(kind, cand.text); return; }
+    if (kind === 'rewrite') {
+      if (!cand.selection) { toast('这份候选没有记录选中的原文，请重新生成', { type: 'error' }); return; }
+      const sel = cand.selection;
+      state.rewrite = { path: state.doc.path, text: sel, action: cand.action || 'rewrite' };
+      updateRewriteNotice();
+      openModal(`<h2>用这份候选替换选中的这段？</h2>
+        <p class="modal-text">会把正文里选中的 ${fmt(sel.length)} 字替换成候选稿，原稿会自动留一份备份。</p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>先不用</button>
+          <button type="button" class="btn btn-primary" id="candRewriteConfirm">替换这段</button>
+        </div>`, (root) => {
+        root.querySelector('#candRewriteConfirm').addEventListener('click', async () => {
+          closeModal();
+          await performApply(cand.text, { kind: 'rewrite', target: sel });
+        });
+      });
+    }
+  }
+
+  async function showCandidates() {
+    if (!state.doc || !state.doc.is_chapter) return;
+    const path = state.doc.path;
+    const q = encodeURIComponent(state.book.name);
+    let data;
+    try { data = await api(`/api/books/${q}/candidates?path=${encodeURIComponent(path)}`); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const items = data.items || [];
+    if (!items.length) { toast('这个章节还没有候选稿：在 AI 手记里点「存为候选」即可保存'); return; }
+    const rows = items.map((it, i) => `
+      <div class="cand-row">
+        <div class="cand-meta">
+          <b>${esc(it.label || KIND_LABELS[it.kind] || '候选稿')}</b>
+          <span>${esc(it.ts || '')} · 约 ${fmt(it.chars || 0)} 字</span>
+        </div>
+        <div class="cand-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-cand-use="${i}">对比并采纳</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-cand-del="${i}">删除</button>
+        </div>
+      </div>`).join('');
+    openModal(`<h2>候选稿</h2>
+      <p class="modal-lede">同一章可以保存多份 AI 候选稿；「对比并采纳」会打开和原文的逐段对比，可以只挑一部分。</p>
+      <div class="cand-list" id="candList">${rows}</div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      root.querySelector('#candList').addEventListener('click', async (e) => {
+        const useBtn = e.target.closest('[data-cand-use]');
+        const delBtn = e.target.closest('[data-cand-del]');
+        if (delBtn) {
+          const it = items[Number(delBtn.dataset.candDel)];
+          try {
+            await api(`/api/books/${q}/candidates/delete`, { method: 'POST', body: { path, id: it.id } });
+            toast('已删除这份候选稿');
+            await showCandidates();
+          } catch (err) { toast(err.message, { type: 'error' }); }
+          return;
+        }
+        if (!useBtn) return;
+        const it = items[Number(useBtn.dataset.candUse)];
+        try {
+          const full = await api(`/api/books/${q}/candidate?path=${encodeURIComponent(path)}&id=${encodeURIComponent(it.id)}`);
+          closeModal();
+          await useCandidate(full);
+        } catch (err) { toast(err.message, { type: 'error' }); }
+      });
+    }, { className: 'modal-card-cand' });
+  }
+
+  function loadSnippets() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('mn-snippets') || '[]');
+      return Array.isArray(arr) ? arr.filter(x => x && typeof x.text === 'string') : [];
+    } catch (e) { return []; }
+  }
+  function saveSnippets(arr) {
+    try { localStorage.setItem('mn-snippets', JSON.stringify(arr.slice(0, 20))); } catch (e) { /* 忽略 */ }
+  }
+  function showSnippets() {
+    const arr = loadSnippets();
+    const rows = arr.map((s, i) => `
+      <div class="snippet-item">
+        <div class="snippet-meta"><b>${esc(s.name || '未命名指令')}</b><span>${esc(s.text)}</span></div>
+        <div class="snippet-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-snippet-use="${i}">填入</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-snippet-del="${i}">删除</button>
+        </div>
+      </div>`).join('') || '<p class="hint">还没有保存过常用指令。</p>';
+    openModal(`<h2>常用指令模板</h2>
+      <p class="modal-lede">把常用的补充要求（比如「节奏快一点」「多写对话」）存下来，下次一键填进「这次想特别交代的」。</p>
+      <div class="snippet-list" id="snippetList">${rows}</div>
+      <div class="snippet-form">
+        <input id="snippetName" placeholder="起个名字，例如：快节奏">
+        <textarea id="snippetText" rows="2" placeholder="指令内容，例如：这一章节奏再快一点，少写环境描写。"></textarea>
+        <button type="button" class="btn btn-primary btn-sm" id="snippetAdd">保存为常用指令</button>
+      </div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>关闭</button></div>`, (root) => {
+      root.querySelector('#snippetList').addEventListener('click', (e) => {
+        const use = e.target.closest('[data-snippet-use]');
+        const del = e.target.closest('[data-snippet-del]');
+        if (use) {
+          const s = arr[Number(use.dataset.snippetUse)];
+          const ta = $('#extraNote');
+          if (ta) { ta.value = s.text; ta.focus(); }
+          closeModal();
+          toast('已填进「这次想特别交代的」');
+        } else if (del) {
+          saveSnippets(arr.filter((_, i) => i !== Number(del.dataset.snippetDel)));
+          showSnippets();
+        }
+      });
+      root.querySelector('#snippetAdd').addEventListener('click', () => {
+        const name = root.querySelector('#snippetName').value.trim();
+        const text = root.querySelector('#snippetText').value.trim();
+        if (!text) { toast('先写一点指令内容', { type: 'error' }); return; }
+        const next = loadSnippets();
+        next.unshift({ name: name || '常用指令', text });
+        saveSnippets(next);
+        toast('已保存常用指令');
+        showSnippets();
+      });
+    }, { className: 'modal-card-snippet' });
+  }
+
+  // ------------------------------------------------------------------
   // 使用说明 / 退出
   // ------------------------------------------------------------------
   function showHelp() {
@@ -2721,7 +2953,8 @@
         <li><b>选一本书</b>：回到书架点「新建一本书」，或者点开书架上已有的作品。</li>
         <li><b>在中间写字</b>：左边选要写的章节或档案，中间直接写。停笔两秒会自动保存，按 ⌘S（Windows 是 Ctrl+S）也能马上保存。左边的目录栏、右边的写作助手都能用右上角的小图标收起或展开；档案页空间够时左边会出现「本文目录」，点一下跳到对应小节。</li>
         <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写 / 润色 / 审稿」，页签下面还有「章节摘要 / 档案变更候选 / 续写恢复包」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿。写入前还能对比逐段采纳；在正文里选中一段可以「扩写 / 压缩 / 改写 / 去 AI 腔」；右上角「历史」可随时恢复旧稿。</li>
-        <li><b>档案与一致性</b>：档案页右上角「档案总览」把地点、势力、物品能力、人物关系、伏笔、时间线整理成表单，改完直接写回 Markdown；「一致性检查」会提醒过期伏笔、人物状态落后和缺少摘要卡的章节。</li>
+        <li><b>档案与一致性</b>：档案页右上角「档案总览」把地点、势力、物品能力、人物关系、伏笔、时间线、卷章规划整理成表单，改完直接写回 Markdown；「一致性检查」会提醒过期伏笔、人物状态落后和缺少摘要卡的章节。</li>
+        <li><b>规划与候选稿</b>：档案页「卷章看板」看分卷、章节节拍、今日新增与完成度，还能让 AI 出下一卷卷纲；AI 手记里的「存为候选」保存多份候选稿，章节右上角「候选稿」可对比并采纳；「常用指令模板」把常说的话存起来一键填入。</li>
       </ol>
       <div class="help-note"><b>稿子在哪里？</b> 全部存在这台电脑的「我的书架」文件夹里，一篇篇都是普通文本，换电脑直接拷走就能接着写。</div>
       <div class="modal-actions help-actions">
@@ -2825,6 +3058,8 @@
       else if (e.target.closest('#historyBtn')) showHistory();
       else if (e.target.closest('#archiveOverviewBtn')) showArchiveOverview();
       else if (e.target.closest('#consistencyBtn')) showConsistency();
+      else if (e.target.closest('#planningBoardBtn')) showPlanningBoard();
+      else if (e.target.closest('#candidatesBtn')) showCandidates();
     });
     $('#assistant').addEventListener('click', (e) => {
       const qb = e.target.closest('.quick-btn');
@@ -2879,6 +3114,7 @@
     });
     $('#rewriteCancel').addEventListener('click', clearRewrite);
     $('#taskLogBtn').addEventListener('click', showTaskLog);
+    $('#snippetsBtn').addEventListener('click', showSnippets);
     $('#openAiConfigBtn').addEventListener('click', () => {
       const hasCli = aiProviders().some(p => p.kind === 'cli');
       showAiConfig(hasCli ? 'local' : 'api');
@@ -2930,7 +3166,7 @@
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
