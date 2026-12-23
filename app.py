@@ -31,6 +31,8 @@ import ai_config  # noqa: E402
 import api_ai  # noqa: E402
 import exporter  # noqa: E402
 import backup  # noqa: E402
+import sample  # noqa: E402
+import writing_control  # noqa: E402
 
 APP_ID = "mynovels"
 APP_VERSION = "0.1.0"
@@ -152,6 +154,63 @@ def ai_status():
     if not default and api["configured"]:
         default = "api"
     return {"engines": engine_list, "default": default, "selected": selected, "api": api}
+
+
+def diagnostics():
+    """本地体检：环境、目录、模板、提示词、备份和 AI 来源。不返回任何密钥。"""
+    import platform
+
+    checks = []
+
+    def add(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    add("Python 版本", sys.version_info >= (3, 9), "Python " + sys.version.split()[0] + "（需要 3.9 及以上）")
+    try:
+        core.ensure_dirs()
+    except OSError as exc:
+        add("数据目录", False, str(exc))
+    for label, d in (("书架目录", core.LIB_DIR), ("回收站", core.TRASH_DIR),
+                     ("历史备份", core.BACKUP_DIR), ("整库备份", backup.backup_dir())):
+        ok, detail = False, str(d)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            ok, detail = True, "可写：" + str(d)
+        except OSError as exc:
+            detail = "无法写入：" + str(exc)
+        add(label + "可写", ok, detail)
+    missing_tpl = [f for f, _ in core.CORE_FILES if not (core.TEMPLATE_DIR / f).is_file()]
+    add("新书模板完整", not missing_tpl,
+        ("缺少：" + "、".join(missing_tpl)) if missing_tpl else f"{len(core.CORE_FILES)} 个模板都在")
+    prompt_files = ["00-全局规则.md", "10-任务模式.md", "20-档案字段表.md", "30-按需模块.md"]
+    missing_p = [f for f in prompt_files if not (writing_control.PROMPTS_DIR / f).is_file()]
+    add("创作总控提示词完整", not missing_p,
+        ("缺少：" + "、".join(missing_p)) if missing_p else "四份提示词资产都在")
+    try:
+        books = core.list_books()
+        add("书架可读取", True, f"共 {len(books)} 本作品")
+    except Exception as exc:  # noqa: BLE001
+        add("书架可读取", False, str(exc))
+    items = backup.list_library_backups()
+    add("整库备份", True, f"已有 {len(items)} 份备份" if items else "还没有整库备份，建议在书架点「备份与恢复」创建一份")
+    st = ai_status()
+    avail = [e.get("label") or e.get("id") for e in st.get("engines", []) if e.get("available")]
+    api_ok = bool((st.get("api") or {}).get("configured"))
+    add("AI 来源", True,
+        "本机 CLI：" + ("、".join(avail) if avail else "未检测到")
+        + ("；自定义 API 已配置" if api_ok else "；自定义 API 未配置")
+        + "（不配也能复制写作包去网页 AI）")
+    return {
+        "ok": all(c["ok"] for c in checks),
+        "app": APP_ID,
+        "version": APP_VERSION,
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "checks": checks,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -328,7 +387,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[1] == "health" and method == "GET":
             return self._json({"ok": True, "app": APP_ID, "version": APP_VERSION})
         if len(parts) == 2 and parts[1] == "bootstrap" and method == "GET":
-            return self._json({"books": core.list_books(), "ai": ai_status(), "version": APP_VERSION})
+            books = core.list_books()
+            return self._json({"books": books, "ai": ai_status(), "version": APP_VERSION, "first_run": not books})
         if len(parts) == 2 and parts[1] == "tasks" and method == "GET":
             book = (query.get("book") or [""])[0] or None
             limit = (query.get("limit") or ["30"])[0]
@@ -379,6 +439,11 @@ class Handler(BaseHTTPRequestHandler):
                 idea=data.get("idea", ""), target_words=data.get("target_words", 3000),
             )
             return self._json({"book": book})
+        if len(parts) == 2 and parts[1] == "sample" and method == "POST":
+            book = sample.create_sample_book()
+            return self._json({"book": book, "books": core.list_books()})
+        if len(parts) == 2 and parts[1] == "diagnostics" and method == "GET":
+            return self._json(diagnostics())
         if len(parts) == 2 and parts[1] == "reveal" and method == "POST":
             data = self._read_json()
             target = data.get("book")

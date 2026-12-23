@@ -3375,6 +3375,71 @@
     }, { className: 'modal-card-backup', focusFirst: false });
   }
 
+  // ------------------------------------------------------------------
+  // 首次启动引导 / 示例项目 / 诊断工具（M5）
+  // ------------------------------------------------------------------
+  function showOnboarding() {
+    try { localStorage.setItem('mn-onboarded', '1'); } catch (e) {}
+    openModal(`<div class="onboard">
+      <p class="eyebrow">欢迎使用我的写作台</p>
+      <h2>三步把第一本书写起来</h2>
+      <p class="modal-lede">这里是一个完全本地的小说写作台：稿子是普通 Markdown 文件，都在这台电脑里；AI 只是助手，任何改动都要你点头才会写进稿子，还能随时看历史版本。</p>
+      <ol class="onboard-steps">
+        <li><b>建一本书</b>：点「新建一本书」，填书名、题材和一句想法，系统会自动备好总纲、人物卡、伏笔账本、当前进度、写作规则和卷章规划。</li>
+        <li><b>边写边用助手</b>：中间写正文，右边选任务：复制写作包去网页 AI，或在「AI 设置」里接本机 CLI / 自己的 API。AI 的结果先预览、逐段采纳，不满意可以恢复历史。</li>
+        <li><b>导出成品、备份整库</b>：书稿页右上角「导出」可以导出 TXT / Markdown / Word / EPUB / 打印 PDF；书架上的「备份与恢复」把整个书架打成 zip，换电脑也能接着写。</li>
+      </ol>
+      <div class="onboard-actions">
+        <button type="button" class="btn btn-ghost" id="onboardSampleBtn"><svg class="icon"><use href="#i-book"/></svg>先看示例项目</button>
+        <button type="button" class="btn btn-ghost" id="onboardDiagBtn">运行诊断</button>
+        <button type="button" class="btn btn-primary" id="onboardNewBtn"><svg class="icon"><use href="#i-plus"/></svg>新建一本书</button>
+      </div>
+      <p class="hint onboard-dismiss"><button type="button" class="link-btn" data-close>知道了，先随便看看</button></p>
+    </div>`, (root) => {
+      root.querySelector('#onboardSampleBtn').addEventListener('click', createSampleBook);
+      root.querySelector('#onboardDiagBtn').addEventListener('click', showDiagnostics);
+      root.querySelector('#onboardNewBtn').addEventListener('click', () => { closeModal(); showNewBookModal(); });
+    }, { className: 'modal-card-onboard', focusFirst: false });
+  }
+
+  async function createSampleBook() {
+    try {
+      const res = await api('/api/sample', { method: 'POST' });
+      closeModal();
+      await refreshBootstrap();
+      renderShelf();
+      toast('示例项目已放上书架，正在打开…');
+      await openBook(res.book.name);
+    } catch (e) { toast(e.message, { type: 'error' }); }
+  }
+
+  async function showDiagnostics() {
+    let data;
+    try { data = await api('/api/diagnostics'); }
+    catch (e) { toast(e.message, { type: 'error' }); return; }
+    const rows = (data.checks || []).map(c => `
+      <div class="diag-row ${c.ok ? 'is-ok' : 'is-bad'}">
+        <span class="diag-dot" aria-hidden="true">${c.ok ? '✓' : '✗'}</span>
+        <div class="diag-body"><b>${esc(c.name)}</b><span>${esc(c.detail)}</span></div>
+      </div>`).join('');
+    openModal(`<h2>诊断工具</h2>
+      <p class="modal-lede">检查运行环境、目录权限、模板、提示词、整库备份和 AI 来源；结果只在本机显示，不包含任何密钥。</p>
+      <div class="diag-summary ${data.ok ? 'is-ok' : 'is-bad'}">${data.ok ? '全部检查通过，写作台运行正常' : '有检查项没有通过，请看下面标红的说明'}</div>
+      <div class="diag-list">${rows}</div>
+      <p class="diag-foot">${esc(data.app)} v${esc(data.version)} · Python ${esc(data.python)} · ${esc(data.platform)}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="diagCopyBtn"><svg class="icon"><use href="#i-copy"/></svg>复制诊断信息</button>
+        <button type="button" class="btn btn-primary" data-close>关闭</button>
+      </div>`, (root) => {
+      root.querySelector('#diagCopyBtn').addEventListener('click', async () => {
+        const text = `MyNovels ${data.version}\nPython ${data.python}\n${data.platform}\n`
+          + (data.checks || []).map(c => `${c.ok ? '[OK]' : '[失败]'} ${c.name}: ${c.detail}`).join('\n');
+        try { await copyText(text); toast('已复制诊断信息'); }
+        catch (e) { toast('复制失败，请手动选中文字复制', { type: 'error' }); }
+      });
+    }, { className: 'modal-card-diag', focusFirst: false });
+  }
+
   function showHelp() {
     openModal(`<h2>三步就能开始写</h2>
       <ol class="help-steps">
@@ -3383,11 +3448,15 @@
         <li><b>让 AI 搭把手</b>：右边选「出细纲 / 续写 / 润色 / 审稿」，页签下面还有「章节摘要 / 档案变更候选 / 续写恢复包」→ 可以点「复制写作包」去网页 AI 粘贴，也可以点右上角「AI 设置」识别本机 CLI 或填写自己的 API，再点「让 AI 直接写」。写作过程会弹出一张手记，左边看模型公开的思考摘要，右边看成稿。写入前还能对比逐段采纳；在正文里选中一段可以「扩写 / 压缩 / 改写 / 去 AI 腔」；右上角「历史」可随时恢复旧稿。</li>
         <li><b>档案与一致性</b>：档案页右上角「档案总览」把地点、势力、物品能力、人物关系、伏笔、时间线、卷章规划整理成表单，改完直接写回 Markdown；「一致性检查」会提醒过期伏笔、人物状态落后和缺少摘要卡的章节。</li>
         <li><b>规划与候选稿</b>：档案页「卷章看板」看分卷、章节节拍、今日新增与完成度，还能让 AI 出下一卷卷纲；AI 手记里的「存为候选」保存多份候选稿，章节右上角「候选稿」可对比并采纳；「常用指令模板」把常说的话存起来一键填入。</li>
+        <li><b>导出、搜索与备份</b>：书稿页右上角「导出」可按整书 / 分卷 / 选章导出 TXT、Markdown、Word、EPUB，或打开排版页打印成 PDF；右上角放大镜（⌘/Ctrl+Shift+F）在全书正文和档案里搜索，并可一键全部替换（替换前自动留历史快照）；书架上的「备份与恢复」把整个书架打包成 zip，换电脑上传就能接着写。</li>
       </ol>
       <div class="help-note"><b>稿子在哪里？</b> 全部存在这台电脑的「我的书架」文件夹里，一篇篇都是普通文本，换电脑直接拷走就能接着写。</div>
+      <div class="help-note"><b>常用快捷键：</b>⌘/Ctrl+S 立即保存 · ⌘/Ctrl+Shift+F 全文搜索与替换 · Esc 关闭弹窗。</div>
       <div class="modal-actions help-actions">
         <div class="left-actions">
           <button type="button" class="btn btn-ghost btn-sm" id="openLibraryBtn"><svg class="icon"><use href="#i-folder"/></svg>我的书架文件夹</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="helpSampleBtn"><svg class="icon"><use href="#i-book"/></svg>示例项目</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="diagnosticsBtn">诊断工具</button>
           <button type="button" class="btn btn-ghost btn-sm" id="shutdownBtn">退出写作台</button>
         </div>
         <button type="button" class="btn btn-primary btn-sm" data-close>知道了</button>
@@ -3395,6 +3464,8 @@
       root.querySelector('#openLibraryBtn').addEventListener('click', () => {
         api('/api/reveal', { method: 'POST', body: {} }).catch(e => toast(e.message, { type: 'error' }));
       });
+      root.querySelector('#helpSampleBtn').addEventListener('click', createSampleBook);
+      root.querySelector('#diagnosticsBtn').addEventListener('click', showDiagnostics);
       root.querySelector('#shutdownBtn').addEventListener('click', () => {
         openModal(`<h2>要退出写作台了吗？</h2>
           <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「我的写作台」就能接着写。</p>
@@ -3594,15 +3665,17 @@
       applyAssistantOpen();
       applySidebarOpen();
       let last = null;
-      try { last = localStorage.getItem('mn-last-book'); } catch (e) {}
+      let onboarded = null;
+      try { last = localStorage.getItem('mn-last-book'); onboarded = localStorage.getItem('mn-onboarded'); } catch (e) {}
       if (last && state.books.some(b => b.name === last)) await openBook(last);
+      else if (!state.books.length && onboarded !== '1') showOnboarding();
     } catch (e) {
       $('#shelfGrid').innerHTML = `<div class="shelf-empty">没能连上本地服务：${esc(e.message)}<br>请确认你是双击「我的写作台」打开的，并且它还在运行。</div>`;
     }
   }
 
   // 供自动化测试使用的钩子（不影响正常使用）
-  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal };
+  window.__mn = { renderMarkdown, editableToMarkdown, insertRichText, showAiConfig, onRunLocalAI, showHistory, showTaskLog, showDiffPreview, showArchiveOverview, showConsistency, showPlanningBoard, showCandidates, showSnippets, showExportModal, showBackups, showSearchModal, showOnboarding, showDiagnostics, createSampleBook };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

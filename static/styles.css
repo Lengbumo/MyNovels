@@ -1158,3 +1158,31 @@ h1, h2, h3, p { margin: 0; }
 .search-hit-head span { margin-left: auto; white-space: nowrap; }
 .search-hit-text { font-size: 13px; line-height: 1.6; color: var(--ink-2); word-break: break-all; }
 .search-hit-text mark { background: rgba(178, 58, 44, .18); color: var(--seal); border-radius: 3px; padding: 0 2px; }
+
+/* =====================================================================
+   M5：首次启动引导 / 诊断工具
+   ===================================================================== */
+.modal-card.modal-card-onboard { width: min(680px, calc(100vw - 32px)); }
+.onboard .eyebrow { font-size: 11.5px; letter-spacing: .14em; color: var(--seal); margin: 0 0 6px; }
+.onboard h2 { margin-top: 0; }
+.onboard-steps { margin: 14px 0 18px; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+.onboard-steps li { font-size: 13px; line-height: 1.75; color: var(--ink-2); }
+.onboard-steps b { color: var(--ink); }
+.onboard-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.onboard-actions .btn-primary { margin-left: auto; }
+.onboard-dismiss { margin: 14px 0 0; text-align: right; }
+
+.modal-card.modal-card-diag { width: min(640px, calc(100vw - 32px)); }
+.diag-summary { font-size: 13px; padding: 9px 12px; border-radius: 9px; margin-bottom: 12px; border: 1px solid var(--line); }
+.diag-summary.is-ok { background: var(--accent-soft); color: var(--accent); border-color: rgba(47, 82, 69, .3); }
+.diag-summary.is-bad { background: rgba(168, 50, 38, .08); color: var(--danger); border-color: rgba(168, 50, 38, .35); }
+.diag-list { display: flex; flex-direction: column; gap: 7px; max-height: 46vh; overflow-y: auto; }
+.diag-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.diag-dot { flex: none; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+.diag-row.is-ok .diag-dot { background: var(--accent-soft); color: var(--accent); }
+.diag-row.is-bad .diag-dot { background: rgba(168, 50, 38, .14); color: var(--danger); }
+.diag-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.diag-body b { font-size: 12.5px; color: var(--ink); }
+.diag-body span { font-size: 11.5px; line-height: 1.6; color: var(--ink-3); word-break: break-all; }
+.diag-foot { font-size: 11.5px; color: var(--ink-3); margin: 10px 0 12px; font-family: var(--font-mono); }
+.modal-card-diag .modal-actions .btn-ghost.btn-sm { margin-right: auto; }
