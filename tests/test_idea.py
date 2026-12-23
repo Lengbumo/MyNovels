@@ -92,6 +92,18 @@ class IdeaCoreTests(unittest.TestCase):
         self.assertEqual(data["counts"]["relations"], 1)
         self.assertIn("入局", core.read_doc(book["name"], "07-卷章规划.md")["text"])
 
+    def test_planning_apply_replaces_legacy_plan_section(self):
+        core.create_book_from_plan("旧策划书", "## 世界观\n\n老策划案内容\n\n## 一、小节\n\n老内容", genre="无限流", idea="想法")
+        self.assertIn("老策划案内容", core.read_doc("旧策划书", "00-总纲与世界观.md")["text"])
+        res = core.apply_generation("旧策划书", "planning", None, "## 新策划\n\n新策划案内容")
+        self.assertEqual(res["applied"], "planning")
+        bible = core.read_doc("旧策划书", "00-总纲与世界观.md")["text"]
+        self.assertIn("## AI 策划案", bible)
+        self.assertIn("新策划案内容", bible)
+        self.assertNotIn("老策划案内容", bible)
+        self.assertNotIn("策划案（AI 生成，待确认）", bible)
+        self.assertIn("## 一句话故事", bible)
+
     def test_planning_apply_fills_archive_tables(self):
         core.create_book(title="档案之书", genre="无限流", idea="一个想法", target_words=3000)
         # 模拟旧版模板：01 里没有人物关系表

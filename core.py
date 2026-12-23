@@ -685,7 +685,7 @@ def _set_frontmatter(prefix, key, value):
 
 
 _AI_SECTION_RE = re.compile(
-    r"^## (AI 细纲草稿|AI 审稿意见|AI 档案变更候选|AI 续写恢复包|AI 灵感方向|AI 策划案)(?:（第 \d+ 章）)?", re.M
+    r"^## (AI 细纲草稿|AI 审稿意见|AI 档案变更候选|AI 续写恢复包|AI 灵感方向|AI 策划案|策划案（AI 生成，待确认）)(?:（第 \d+ 章）)?", re.M
 )
 _AI_SECTION_ORDER = ("AI 细纲草稿", "AI 审稿意见", "AI 档案变更候选", "AI 续写恢复包", "AI 灵感方向", "AI 策划案")
 
@@ -706,7 +706,11 @@ def _upsert_ai_section(raw, marker, section):
         for i, mm in enumerate(matches):
             start = mm.start()
             end = matches[i + 1].start() if i + 1 < len(matches) else len(tail)
-            parts[mm.group(1)] = tail[start:end].strip()
+            key = mm.group(1)
+            # 旧版「从灵感开始」写进总纲的是「策划案（AI 生成，待确认）」段落，重新生成策划案时整体替换掉
+            if key == "策划案（AI 生成，待确认）":
+                key = "AI 策划案"
+            parts[key] = tail[start:end].strip()
     parts[marker] = section.strip()
     out = base
     for key in _AI_SECTION_ORDER:

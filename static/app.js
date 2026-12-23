@@ -162,7 +162,7 @@
     archive: { apply: '存进《当前进度》', confirm: { title: '把档案变更候选存进《当前进度》？', text: '只会保存为「AI 档案变更候选」清单，不会自动改你的档案；你看过再手动更新。', ok: '存进《当前进度》' } },
     resume: { apply: '存进《当前进度》', confirm: { title: '把续写恢复包存进《当前进度》？', text: '会作为「AI 续写恢复包」附在《当前进度》末尾，方便下次开新对话时直接粘贴。', ok: '存进《当前进度》' } },
     volume: { apply: '存进《卷章规划》', confirm: { title: '把卷纲存进《卷章规划》？', text: '会写入《卷章规划》里对应卷的「卷纲」段落，写后续章节时写作包会自动带上。', ok: '存进《卷章规划》' } },
-    planning: { apply: '写进书稿档案', confirm: { title: '用这份策划案生成书稿档案？', text: '会把策划案写进《总纲与世界观》的「AI 策划案」，并把里面的人物关系、伏笔账本、故事时间线、分卷规划四张表分别填进《人物状态卡》《伏笔与时间线》《卷章规划》。对应表格原有的行会被替换，修改前会自动留历史快照。', ok: '写进书稿档案' } },
+    planning: { apply: '写进书稿档案', confirm: { title: '用这份策划案生成书稿档案？', text: '会把策划案写进《总纲与世界观》的「AI 策划案」，并把里面的人物关系、伏笔账本、故事时间线、分卷规划四张表分别填进《人物状态卡》《伏笔与时间线》《卷章规划》。对应表格原有的行会被替换，修改前会自动留历史快照。如果 AI 没有按表头输出这四张表，只会写进《总纲与世界观》。', ok: '写进书稿档案' } },
   };
   const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔' };
   const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向' };
@@ -1962,7 +1962,7 @@
       updateAssistantState();
 
       const filledCount = (res.filled || []).length;
-      const msg = kind === 'planning' ? (filledCount ? `策划案已写进《总纲与世界观》，并填好 ${filledCount} 处书稿档案表格` : '策划案已写进《总纲与世界观》')
+      const msg = kind === 'planning' ? (filledCount ? `策划案已写进《总纲与世界观》，并填好 ${filledCount} 处书稿档案表格` : '策划案已写进《总纲与世界观》；没找到人物关系/伏笔/时间线/分卷表格，其他档案没动')
         : kind === 'inspiration' ? '灵感方向已存进《当前进度》'
         : kind === 'outline' ? '细纲已存进《当前进度》'
         : kind === 'review' ? '审稿意见已存进《当前进度》'
