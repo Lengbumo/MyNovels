@@ -174,7 +174,8 @@ def ai_status():
     default = selected or st.get("default")
     if not default and api["configured"]:
         default = "api"
-    return {"engines": engine_list, "default": default, "selected": selected, "api": api}
+    return {"engines": engine_list, "default": default, "selected": selected, "api": api,
+            "api_presets": ai_config.API_PRESETS}
 
 
 def diagnostics():

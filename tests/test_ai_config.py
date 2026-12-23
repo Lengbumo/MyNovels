@@ -93,3 +93,27 @@ class AiConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApiPresetTests(unittest.TestCase):
+    def test_presets_have_required_fields(self):
+        import ai_config as ac
+        self.assertGreaterEqual(len(ac.API_PRESETS), 4)
+        ids = set()
+        for p in ac.API_PRESETS:
+            for key in ("id", "name", "base_url", "model", "doc_url", "note"):
+                self.assertIn(key, p, p)
+            self.assertTrue(p["base_url"].startswith("https://"), p)
+            self.assertTrue(p["model"], p)
+            self.assertNotIn(p["id"], ids)
+            ids.add(p["id"])
+            # 预设要能通过现有的地址校验
+            self.assertEqual(ac.normalize_base_url(p["base_url"]), p["base_url"].rstrip("/"))
+
+    def test_ai_status_exposes_presets(self):
+        import app as appmod
+        st = appmod.ai_status()
+        self.assertTrue(st.get("api_presets"))
+        self.assertTrue(all("id" in p for p in st["api_presets"]))
+        # 绝不泄露 Key 字段
+        self.assertNotIn("api_key", str(st["api_presets"]))

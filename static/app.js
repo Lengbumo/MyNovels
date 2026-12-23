@@ -1500,6 +1500,14 @@
         </div>
         <form class="api-config-form" id="apiConfigForm" novalidate>
           <div class="form-field">
+            <label for="apiPreset">快速选择平台 <span class="opt">选完只需要粘 Key</span></label>
+            <select id="apiPreset" class="export-select">
+              <option value="">— 选一个平台，自动填好地址和默认模型 —</option>
+              ${(state.ai.api_presets || []).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
+            </select>
+            <p class="field-help" id="apiPresetHint">模型名以各平台官网为准，选完仍可在下面手动修改；也可以直接手填任意 OpenAI 兼容地址。</p>
+          </div>
+          <div class="form-field">
             <label for="apiBaseUrl">API 地址</label>
             <input id="apiBaseUrl" name="base_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1" value="${esc(draft.base_url)}">
             <p class="field-help">例如 https://api.openai.com/v1 或 http://127.0.0.1:11434/v1</p>
@@ -1712,6 +1720,22 @@
       if (baseEl) baseEl.addEventListener('input', () => { draft.base_url = baseEl.value; });
       if (keyEl) keyEl.addEventListener('input', () => { draft.api_key = keyEl.value; });
       if (modelEl) modelEl.addEventListener('input', () => { draft.model = modelEl.value; });
+      const presetEl = modalCard.querySelector('#apiPreset');
+      if (presetEl) presetEl.addEventListener('change', () => {
+        const preset = (state.ai.api_presets || []).find(p => p.id === presetEl.value);
+        if (!preset) return;
+        draft.base_url = preset.base_url || '';
+        draft.model = preset.model || '';
+        if (baseEl) baseEl.value = draft.base_url;
+        if (modelEl) modelEl.value = draft.model;
+        const hint = modalCard.querySelector('#apiPresetHint');
+        if (hint) {
+          hint.innerHTML = `${esc(preset.note || '')} <a href="${esc(preset.doc_url || '#')}" target="_blank" rel="noopener">官方文档</a>`;
+        }
+        feedback = { kind: '', text: `已填入「${preset.name}」的地址和默认模型，请粘贴你的 API Key 后点「测试连接」。` };
+        const fb = modalCard.querySelector('#apiFeedback');
+        if (fb) { fb.className = 'config-feedback'; fb.textContent = feedback.text; }
+      });
       const toggle = modalCard.querySelector('#apiKeyToggle');
       if (toggle) toggle.addEventListener('click', () => {
         readDraft();

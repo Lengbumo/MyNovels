@@ -17,6 +17,51 @@ CONFIG_PATH = BASE_DIR / ".runtime" / "ai-config.json"
 CLI_ENGINES = ("codex", "claude", "gemini", "opencode")
 ALL_ENGINES = CLI_ENGINES + ("api",)
 
+# 常见 OpenAI 兼容平台的快捷预设：选中后自动填好地址与默认模型，用户只需要粘 Key。
+# 地址与模型名按 2026-12 各平台官方文档整理，平台更新后模型名可能变化——界面允许手动修改，以官网为准。
+API_PRESETS = [
+    {
+        "id": "deepseek",
+        "name": "DeepSeek（深度求索）",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-v4-flash",
+        "doc_url": "https://api-docs.deepseek.com/zh-cn/",
+        "note": "默认填 deepseek-v4-flash；想用更强的可以改填 deepseek-v4-pro（以官网模型列表为准）。",
+    },
+    {
+        "id": "qwen",
+        "name": "通义千问（阿里云百炼 · OpenAI 兼容模式）",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-plus",
+        "doc_url": "https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope",
+        "note": "可改填 qwen-turbo / qwen-max 等，模型名以百炼控制台为准。",
+    },
+    {
+        "id": "moonshot",
+        "name": "Kimi（月之暗面 Moonshot）",
+        "base_url": "https://api.moonshot.cn/v1",
+        "model": "kimi-k3.2-flash",
+        "doc_url": "https://platform.moonshot.cn/docs/api/chat",
+        "note": "模型名随平台更新，可在模型一栏改成你控制台里可用的 Kimi 模型。",
+    },
+    {
+        "id": "zhipu",
+        "name": "智谱 BigModel（GLM）",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "model": "glm-5.4",
+        "doc_url": "https://open.bigmodel.cn/dev/api/normal-model/glm-4",
+        "note": "模型名以智谱开放平台为准，可在模型一栏修改。",
+    },
+    {
+        "id": "siliconflow",
+        "name": "硅基流动 SiliconFlow",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "model": "deepseek-ai/DeepSeek-V4-Flash",
+        "doc_url": "https://docs.siliconflow.cn/cn/api-reference/chat-completions/chat-completions",
+        "note": "模型名要写全（带厂商前缀），以硅基流动模型广场为准。",
+    },
+]
+
 
 class ConfigError(ValueError):
     """可以直接展示给用户的配置错误。"""
