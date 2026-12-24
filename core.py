@@ -62,12 +62,14 @@ KINDS = {
     "planning": "生成策划案",
 }
 PLAN_TABLE_GUIDE = [
-    "- 在策划案最后，请附带以下四张 Markdown 表格（标题和列名、顺序必须完全一致，方便一键填进书稿档案）：",
+    "- 在策划案最后，请附带以下五张 Markdown 表格（标题、列名、顺序必须完全一致；表格里只放数据，不要加粗、不要合并单元格）：",
+    "  - `## 人物档案`：| 姓名 | 定位 | 身份 | 欲望 / 目标 | 性格底色 | 致命弱点 | OOC 红线 |（定位只填 主角 或 重要角色）",
     "  - `## 人物关系`：| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |",
     "  - `## 伏笔账本`：| 编号 | 伏笔内容 | 埋设章节 | 计划回收窗口 | 状态 | 关联 / 回收说明 |",
     "  - `## 故事时间线`：| 故事时间 | 对应章节 | 地点 | 关键事件 | 影响的人物 |",
     "  - `## 分卷规划`：| 卷 | 卷名 | 核心目标 | 章节范围 | 阶段冲突 | 状态 |",
-    "- 表格里人物名前后一致；状态列只填 `待回收` / `已铺垫推进` / `已回收` / `已废弃`；没想好的格子留空，不要删列。",
+    "- 格式要求：伏笔编号写 `F01` 这种（字母+数字，不带连字符）；「埋设章节 / 对应章节 / 最近变化章节」只写 `第 N 章`（回忆写 `第 N 章（回忆）`），不要写第几卷；人物关系表的 A/B 只填人物档案里出现过的人名，不要填「系统 / 搭档 / 路人」这类非人物；状态列只填 `待回收` / `已铺垫推进` / `已回收` / `已废弃`。",
+    "- 没想好的格子留空，不要删列，也不要写「（建议/待确认）」这类占位行；分卷只写已经确认的卷。",
 ]
 REWRITE_ACTIONS = {
     "expand": "扩写",
@@ -261,10 +263,12 @@ def parse_foreshadows(text):
         cells = [c.strip() for c in s.strip("|").split("|")]
         if len(cells) < 6:
             continue
-        if not FORESHADOW_ID_RE.match(cells[0]):
+        # 兼容模型习惯写的 F-01 / F_01：归一化成 F01 再匹配
+        fid = re.sub(r"[-_－—]", "", cells[0])
+        if not FORESHADOW_ID_RE.match(fid):
             continue
         rows.append({
-            "id": cells[0],
+            "id": fid,
             "content": cells[1],
             "planted": cells[2],
             "window": cells[3],
@@ -1088,8 +1092,8 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
             raise UserError("档案变更候选只能用在正文章节上，请先在左侧选中一个章节")
         lines.append("请根据下面的「当前章节正文」，提取需要更新到书稿档案里的变更候选。")
         lines.append("要求：")
-        lines.append("- 只输出变更候选列表；每项写清：档案/字段、当前值、建议值、证据（原文摘录或章节号）、状态（待确认）。")
-        lines.append("- 覆盖人物状态、人物关系、地点、物品/能力、时间线、伏笔六类；没有变化的类别不必勉强写。")
+        lines.append("- 只输出一个精简的 Markdown 列表，最多 12 条，只列本章确实发生变化或有新证据的项；每条一行：`- [类别] 对象·字段：原值 → 建议值（证据：原文一句；状态：待确认）`。")
+        lines.append("- 类别限人物状态 / 人物关系 / 地点 / 物品能力 / 时间线 / 伏笔；没有变化的类别不写，不写大段解释，不要输出一级标题或分节大标题。")
         lines.append("- 不要直接改写档案；没有证据的内容标为「假设」。")
     elif kind == "resume":
         lines.append("请根据上面的书稿档案生成一份「续写恢复包」，让新的对话可以直接接着写。")
@@ -1286,6 +1290,7 @@ def apply_generation(book, kind, path, text, target=None):
     text = clean_ai_text(text)
     if not text.strip():
         raise UserError("还没有粘贴 AI 的回复")
+    text = _strip_leading_heading(text)   # 模型常自带「# 第 1 章细纲 / 摘要卡」这类一级标题，去掉避免层级乱
     bdir = _book_dir(book)
 
     if kind == "planning":
@@ -1296,7 +1301,8 @@ def apply_generation(book, kind, path, text, target=None):
         raw = _read_book_doc(bdir, "00-总纲与世界观.md")
         if not raw.strip():
             raw = "# 总纲与世界观\n"
-        section = f"## AI 策划案\n\n{text}\n"
+        body_text = _strip_plan_table_sections(text) or text
+        section = f"## AI 策划案\n\n{body_text}\n"
         new_raw = _upsert_ai_section(raw, "AI 策划案", section)
         payload = write_doc(book, "00-总纲与世界观.md", new_raw, None) | {
             "prev_text": raw, "applied": "planning", "target": "00-总纲与世界观.md",
@@ -2131,6 +2137,118 @@ def build_idea_pack(kind, idea="", genre="", title="", extra=""):
     }
 
 
+_PLAN_TABLE_SECTIONS = ("人物档案", "人物关系", "伏笔账本", "故事时间线", "分卷规划")
+
+
+def _strip_plan_table_sections(text):
+    """去掉策划案里已经拆出去落库的表格小节，避免《总纲》里再重复一份。"""
+    out, skip = [], False
+    for line in (text or "").splitlines():
+        st = line.strip()
+        if st.startswith("## "):
+            name = st[3:].strip()
+            skip = any(k in name for k in _PLAN_TABLE_SECTIONS)
+            if skip:
+                continue
+        if not skip:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def _fill_character_card(book, rows):
+    """把策划案的《人物档案》表写进 01 人物状态卡的「主角」「重要角色」小节。"""
+    bdir = _book_dir(book)
+    rel = "01-人物状态卡.md"
+    raw = _read_book_doc(bdir, rel)
+    if not raw.strip():
+        tpl = TEMPLATE_DIR / rel
+        raw = _render_template(rel, {"BOOK_TITLE": book}) if tpl.is_file() else "# 人物状态卡\n"
+    prefix, body = strip_frontmatter(raw)
+    lines = body.splitlines()
+
+    def find_h(name):
+        for i, ln in enumerate(lines):
+            if ln.strip() == f"## {name}":
+                return i
+        return -1
+
+    chars = []
+    for r in rows:
+        cells = [(r + [""] * 7)[i].strip() for i in range(7)]
+        name, role, identity, desire, personality, weakness, ooc = cells
+        if not name:
+            continue
+        chars.append({
+            "name": name, "role": role, "identity": identity, "desire": desire,
+            "personality": personality, "weakness": weakness, "ooc": ooc,
+        })
+    if not chars:
+        return None
+    leads = [c for c in chars if "主角" in c["role"]]
+    others = [c for c in chars if "主角" not in c["role"]]
+
+    def lead_block(c):
+        return [
+            "## 主角", "",
+            f"- **姓名与身份**：{c['name']}，{c['identity'] or '（待补充）'}",
+            f"- **核心性格底色**：{c['personality'] or '（待补充）'}",
+            "- **说话习惯与动作细节**：（待补充）",
+            f"- **核心欲望 / 执念**：{c['desire'] or '（待补充）'}",
+            "- **核心优势**：（待补充）",
+            f"- **致命弱点**：{c['weakness'] or '（待补充）'}",
+            f"- **OOC 红线（绝对不会做的事）**：{c['ooc'] or '（待补充）'}",
+            "- **当前动态**（更新至第 0 章）：", "  - 所在位置：", "  - 身心状态 / 持有物品：",
+            "  - 当前最紧迫的目标：", "  - 已知信息 / 尚未知道：", "  - 关键关系变化：", "",
+        ]
+
+    def other_body(c):
+        return [
+            f"- **姓名与身份**：{c['name']}，{c['identity'] or '（待补充）'}",
+            f"- **独立目标 / 利益**：{c['desire'] or '（待补充）'}",
+            f"- **核心性格底色**：{c['personality'] or '（待补充）'}",
+            f"- **OOC 红线**：{c['ooc'] or '（待补充）'}",
+            "- **与主角关系**：见「人物关系」表",
+            "- **当前动态**（更新至第 0 章）：", "  - 所在位置：", "  - 当前立场与意图：",
+            "  - 掌握的信息 / 持有物品：", "",
+        ]
+
+    idx_main = find_h("主角")
+    idx_major = find_h("重要角色")
+    idx_rel = find_h("人物关系")
+    tail_start = idx_rel if idx_rel >= 0 else len(lines)
+    if idx_main >= 0:
+        head_end = idx_main
+    elif idx_major >= 0:
+        head_end = idx_major
+    else:
+        head_end = tail_start
+    head = lines[:head_end]
+    tail = lines[tail_start:]
+
+    out = list(head)
+    if out and out[-1].strip():
+        out.append("")
+    if leads:
+        out.extend(lead_block(leads[0]))
+    elif idx_main >= 0:
+        end = idx_major if idx_major > idx_main else tail_start
+        out.extend(lines[idx_main:end])
+    if others:
+        out.append("## 重要角色")
+        out.append("")
+        for c in others:
+            out.extend(other_body(c))
+            out.append("")
+    elif idx_major >= 0:
+        end = idx_rel if idx_rel > idx_major else len(lines)
+        out.extend(lines[idx_major:end])
+    if tail:
+        out.extend(tail)
+    new_body = "\n".join(out).rstrip() + "\n"
+    write_doc(book, rel, prefix + new_body, None)
+    return {"path": rel, "rows": len(chars), "prev_text": raw}
+
+
 PLAN_TABLE_SPECS = (
     ("relations", "01-人物状态卡.md", "人物关系",
      "| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |\n"
@@ -2157,7 +2275,9 @@ def _plan_tables_from_text(text):
         rows = [r for r in (t.get("rows") or []) if any((c or "").strip() for c in r)]
         if not rows:
             continue
-        if "人物关系" in heading or ("关系" in joined and "人物" in joined):
+        if "人物档案" in heading or ("姓名" in joined and ("定位" in joined or "性格" in joined)):
+            key = "characters"
+        elif "人物关系" in heading or ("关系" in joined and "人物" in joined):
             key = "relations"
         elif "伏笔" in heading or "伏笔" in joined:
             key = "foreshadow"
@@ -2222,11 +2342,17 @@ def _fill_doc_table(book, rel, kind, rows, fallback_heading, header_md, width):
 
 
 def _apply_plan_tables(book, text):
-    """把策划案里的四类表格分别填进 01 / 02 / 07 档案。返回已填写的文档清单。"""
+    """把策划案里的表格分别填进 01 / 02 / 07 档案。返回已填写的文档清单。"""
     found = _plan_tables_from_text(text)
     filled = []
+    if found.get("characters"):
+        got = _fill_character_card(book, found["characters"])
+        if got:
+            filled.append(got)
     for kind, rel, fallback_heading, header_md, width in PLAN_TABLE_SPECS:
         rows = found.get(kind)
+        if kind == "volumes":
+            rows = [r for r in (rows or []) if not any(("待确认" in (c or "") or "建议" in (c or "")) for c in r[:2])]
         if not rows:
             continue
         filled.append(_fill_doc_table(book, rel, kind, rows, fallback_heading, header_md, width))
@@ -2245,14 +2371,10 @@ def create_book_from_plan(title, plan_text, genre="", idea="", target_words=3000
     bname = book["name"]
     bdir = _book_dir(bname)
     raw = _read_book_doc(bdir, "00-总纲与世界观.md")
-    prefix, _body = strip_frontmatter(raw)
-    one_line = (idea or "").strip() or "（待确认）"
-    body = (
-        "# 总纲与世界观\n\n"
-        "## 一句话故事\n\n" + one_line + "\n\n"
-        "## 策划案（AI 生成，待确认）\n\n" + plan.strip() + "\n"
-    )
-    write_doc(bname, "00-总纲与世界观.md", prefix + body)
+    body_text = _strip_plan_table_sections(_strip_leading_heading(plan)) or plan.strip()
+    section = "## AI 策划案\n\n" + body_text + "\n"
+    new_raw = _upsert_ai_section(raw or "# 总纲与世界观\n", "AI 策划案", section)
+    write_doc(bname, "00-总纲与世界观.md", new_raw)
     prog = _read_book_doc(bdir, "03-当前进度.md")
     pprefix, pbody = strip_frontmatter(prog)
     pbody = pbody.rstrip() + "\n\n## 起步备忘\n\n- 本书由策划案创建：先确认世界观、人物与主线，再出第 1 章细纲。\n"

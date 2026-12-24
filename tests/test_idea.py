@@ -56,10 +56,11 @@ class IdeaCoreTests(unittest.TestCase):
         self.assertEqual(book["title"], "策划成书")
         self.assertEqual(book["chapter_count"], 0)
         bible = core.read_doc("策划成书", "00-总纲与世界观.md")["text"]
-        self.assertIn("## 一句话故事", bible)
+        self.assertIn("## AI 策划案", bible)
+        self.assertIn("基本信息", bible)          # 保留 00 的模板结构
         self.assertIn("旧信", bible)
-        self.assertIn("## 策划案（AI 生成，待确认）", bible)
         self.assertIn("雾港常年多雾", bible)
+        self.assertNotIn("策划案（AI 生成，待确认）", bible)
         progress = core.read_doc("策划成书", "03-当前进度.md")["text"]
         self.assertIn("起步备忘", progress)
         # 其余模板文件仍在
@@ -74,10 +75,10 @@ class IdeaCoreTests(unittest.TestCase):
 
     def test_planning_prompt_requests_archive_tables(self):
         pack = core.build_idea_pack("planning", idea="无限流想法")
-        for word in ("## 人物关系", "## 伏笔账本", "## 故事时间线", "## 分卷规划"):
+        for word in ("## 人物档案", "## 人物关系", "## 伏笔账本", "## 故事时间线", "## 分卷规划", "F01"):
             self.assertIn(word, pack["pack"])
         book_pack = core.build_writing_pack("已有之书", "planning", None, "补充")
-        self.assertIn("## 人物关系", book_pack["pack"])
+        self.assertIn("## 人物档案", book_pack["pack"])
 
     def test_create_book_from_plan_fills_tables_when_present(self):
         plan = (
@@ -91,10 +92,16 @@ class IdeaCoreTests(unittest.TestCase):
         data = core.story_map(book["name"])
         self.assertEqual(data["counts"]["relations"], 1)
         self.assertIn("入局", core.read_doc(book["name"], "07-卷章规划.md")["text"])
+        # 已拆出去落库的表格不再重复留在总纲里
+        bible = core.read_doc(book["name"], "00-总纲与世界观.md")["text"]
+        self.assertNotIn("## 人物关系", bible)
+        self.assertNotIn("## 分卷规划", bible)
 
     def test_planning_apply_replaces_legacy_plan_section(self):
-        core.create_book_from_plan("旧策划书", "## 世界观\n\n老策划案内容\n\n## 一、小节\n\n老内容", genre="无限流", idea="想法")
-        self.assertIn("老策划案内容", core.read_doc("旧策划书", "00-总纲与世界观.md")["text"])
+        core.create_book(title="旧策划书", genre="无限流", idea="想法", target_words=3000)
+        legacy = ("# 总纲与世界观\n\n## 一句话故事\n\n想法\n\n"
+                  "## 策划案（AI 生成，待确认）\n\n## 世界观\n\n老策划案内容\n\n## 一、小节\n\n老内容\n")
+        core.write_doc("旧策划书", "00-总纲与世界观.md", legacy)
         res = core.apply_generation("旧策划书", "planning", None, "## 新策划\n\n新策划案内容")
         self.assertEqual(res["applied"], "planning")
         bible = core.read_doc("旧策划书", "00-总纲与世界观.md")["text"]
@@ -103,6 +110,78 @@ class IdeaCoreTests(unittest.TestCase):
         self.assertNotIn("老策划案内容", bible)
         self.assertNotIn("策划案（AI 生成，待确认）", bible)
         self.assertIn("## 一句话故事", bible)
+
+    def test_planning_apply_fills_character_card_and_normalizes_tables(self):
+        core.create_book(title="人物档案书", genre="无限流", idea="想法", target_words=3000)
+        plan = """# 《人物档案书》策划案
+
+## 世界观
+
+两个嵌套的世界。
+
+## 人物档案
+
+| 姓名 | 定位 | 身份 | 欲望 / 目标 | 性格底色 | 致命弱点 | OOC 红线 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 乔渡 | 主角 | 财产险核赔员 | 算清自己的账 | 谨慎、嘴硬 | 不肯求人 | 不会替人白签字 |
+| 段灼 | 重要角色 | 跨副本追债人 | 替搭档讨回一条命 | 冷硬、守诺 | 太护短 | 不伤无辜 |
+
+## 人物关系
+
+| 人物 A | 人物 B | 关系类型 | 信任 / 利益 | 当前状态 | 最近变化章节 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 乔渡 | 段灼 | 负债人与债主 | 互相提防 | 追索中 | 第 1 章 |
+
+## 伏笔账本
+
+| 编号 | 伏笔内容 | 埋设章节 | 计划回收窗口 | 状态 | 关联 / 回收说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| F-01 | 借入凭证的来源是另一名玩家 | 第 1 章 | 第 5 章 | 待回收 | 指向账源 |
+| F_02 | 裂纹多一道 | 第 1 章 | 第 3 章 | 待回收 | 留痕 |
+
+## 故事时间线
+
+| 故事时间 | 对应章节 | 地点 | 关键事件 | 影响的人物 |
+| :--- | :--- | :--- | :--- | :--- |
+| 第一天 夜 | 第 1 章 | 电梯副本 | 第一次动用额度 | 乔渡 |
+
+## 分卷规划
+
+| 卷 | 卷名 | 核心目标 | 章节范围 | 阶段冲突 | 状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 第 1 卷 | 新手好运包 | 建立规则认知 | 第 1 章 ~ 第 20 章 | 追索与立约 | 规划中 |
+| 第 2 卷 | （建议/待确认） | （建议/待确认） | （建议/待确认） | （建议/待确认） | 规划中 |
+"""
+        res = core.apply_generation("人物档案书", "planning", None, plan)
+        self.assertEqual(res["applied"], "planning")
+        chars = core.read_doc("人物档案书", "01-人物状态卡.md")["text"]
+        self.assertIn("**姓名与身份**：乔渡，财产险核保员", chars.replace("核赔", "核保"))
+        self.assertIn("段灼", chars)
+        self.assertIn("- **OOC 红线**：不伤无辜", chars)
+        self.assertNotIn("- **姓名与身份**：\n", chars)
+        data = core.story_map("人物档案书")
+        self.assertGreaterEqual(data["counts"]["characters"], 2)
+        self.assertEqual(data["counts"]["relations"], 1)
+        # 伏笔 F-01 / F_02 可被解析并归一化为 F01 / F02
+        ledger = core.read_doc("人物档案书", "02-伏笔与时间线.md")["text"]
+        rows = core.parse_foreshadows(ledger)
+        self.assertEqual([r["id"] for r in rows], ["F01", "F02"])
+        # 占位卷被过滤
+        plan_doc = core.read_doc("人物档案书", "07-卷章规划.md")["text"]
+        self.assertIn("新手好运包", plan_doc)
+        self.assertNotIn("（建议/待确认）", plan_doc)
+        # 00 里策划案去掉了自带一级标题，也不重复带表
+        bible = core.read_doc("人物档案书", "00-总纲与世界观.md")["text"]
+        self.assertIn("## AI 策划案", bible)
+        self.assertNotIn("# 《人物档案书》策划案", bible)
+        self.assertNotIn("## 伏笔账本", bible)
+        self.assertIn("两个嵌套的世界", bible)
+
+    def test_archive_prompt_is_concise(self):
+        core.create_book(title="档案提示词书", genre="无限流", idea="想法", target_words=3000)
+        doc = core.create_chapter("档案提示词书", "第一章")
+        pack = core.build_writing_pack("档案提示词书", "archive", doc["path"])
+        self.assertIn("最多 12 条", pack["pack"])
 
     def test_planning_apply_fills_archive_tables(self):
         core.create_book(title="档案之书", genre="无限流", idea="一个想法", target_words=3000)
@@ -154,6 +233,9 @@ class IdeaCoreTests(unittest.TestCase):
         story = core.story_map("档案之书")
         self.assertEqual(story["counts"]["relations"], 1)
         self.assertEqual(story["counts"]["timeline"], 1)
+        # 已落库的表格不会重复留在《总纲》里
+        self.assertNotIn("## 伏笔账本", bible)
+        self.assertNotIn("## 分卷规划", bible)
         # 全部写表前都留了历史快照，可回退
         for rel in ("01-人物状态卡.md", "02-伏笔与时间线.md", "07-卷章规划.md"):
             self.assertTrue(core.list_history("档案之书", rel), rel)

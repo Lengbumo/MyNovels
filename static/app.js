@@ -1210,14 +1210,27 @@
     }, { className: 'modal-card-next', focusFirst: false });
   }
 
-  async function createNextChapter() {
-    try {
-      const res = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters`, { method: 'POST', body: {} });
-      state.book = res.book;
-      renderNav();
-      await openDoc(res.doc.path);
-      toast('新章节建好了，直接开写吧');
-    } catch (e) { toast(e.message, { type: 'error' }); }
+  function createNextChapter() {
+    const chs = state.book.chapters || [];
+    const nextNum = chs.reduce((m, c) => Math.max(m, c.num || 0), 0) + 1;
+    openModal(`<h2>新建第 ${nextNum} 章</h2>
+      <p class="modal-lede">给这一章起个标题（之后也能在「改标题」里改）。</p>
+      <div class="form-field"><label for="nextChTitle">章节标题</label>
+        <input id="nextChTitle" class="bk-note" maxlength="40" placeholder="例如：电梯里的第八个人"></div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-primary" id="nextChCreate">创建并开始写</button></div>`, (root) => {
+      root.querySelector('#nextChCreate').addEventListener('click', async () => {
+        const title = (root.querySelector('#nextChTitle').value || '').trim();
+        try {
+          const res = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters`, { method: 'POST', body: { title } });
+          closeModal();
+          state.book = res.book;
+          renderNav();
+          await openDoc(res.doc.path);
+          toast('新章节建好了，直接开写吧');
+        } catch (e) { toast(e.message, { type: 'error' }); }
+      });
+    }, { className: 'modal-card-next', focusFirst: true });
   }
 
   const DAILY_GOAL_KEY = 'mn-daily-goal';
