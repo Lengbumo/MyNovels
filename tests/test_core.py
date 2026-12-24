@@ -220,7 +220,7 @@ class WritingPackTests(CoreTestBase):
     def test_outline_target_does_not_skip_blank_placeholder_chapter(self):
         # 第 1 章已有正文，第 2 章只是「新章节」占位（无正文）。
         # 下一章细纲应落在第 2 章，而不是误跳到第 3 章。
-        core.create_chapter("测试之书", "")
+        core.create_chapter("测试之书", "占位章")
         pack = core.build_writing_pack("测试之书", "outline")
         self.assertIn("策划「第 2 章」的细纲", pack["pack"])
         self.assertNotIn("策划「第 3 章」的细纲", pack["pack"])
@@ -234,7 +234,7 @@ class WritingPackTests(CoreTestBase):
         chapter2 = core.create_chapter("测试之书", "第二站")
         chapter2_raw = chapter2["prefix"] + chapter2["heading"] + "\n\n" + "第二段正文。" * 5
         core.write_doc("测试之书", chapter2["path"], chapter2_raw, base_version=chapter2["version"])
-        core.create_chapter("测试之书", "")
+        core.create_chapter("测试之书", "占位章")
         bdir = core.get_book_path("测试之书", "")
         target, prev = core._next_outline_target(core._list_chapters(bdir), core._book_summary(bdir))
         self.assertEqual(target, 3)
@@ -690,6 +690,43 @@ class PlanningTests(CoreTestBase):
         self.assertEqual(got["text"], "候选一")
         core.delete_candidate("测试之书", self.ch1["path"], item["id"])
         self.assertEqual(core.list_candidates("测试之书", self.ch1["path"]), [])
+
+
+class ChapterTitleTests(CoreTestBase):
+    def test_create_chapter_requires_title(self):
+        self.make_book()
+        for bad in ("", "   "):
+            with self.assertRaises(core.UserError):
+                core.create_chapter("测试之书", bad)
+
+    def test_rename_chapter_syncs_summary_progress_and_beat_table(self):
+        self.make_book()
+        ch = core.create_chapter("测试之书", "未命名旧题")
+        raw = ch["prefix"] + ch["heading"] + "\n\n" + "正文内容，雾起西市，暮鼓响过三声，雾从坊墙根慢慢涨上来。" * 2 + "\n"
+        core.write_doc("测试之书", ch["path"], raw, base_version=ch["version"])
+        core.complete_chapter("测试之书", ch["path"])
+        core.apply_generation("测试之书", "summary", ch["path"], "核心事件：雾起。")
+        # 在卷章规划节拍表里放一行这一章
+        core.write_doc("测试之书", "07-卷章规划.md",
+                       "---\ntype: novel-plan\n---\n\n# 卷章规划\n\n## 章节节拍\n\n"
+                       "| 章 | 标题 | 场景节拍 | 目标字数 | 章末钩子 | 状态 |\n"
+                       "| :--- | :--- | :--- | :--- | :--- | :--- |\n"
+                       "| 第 1 章 | 未命名旧题 | 开场 | 3000 | 钩子 | 草稿 |\n")
+        self.assertIn("## 第 1 章 未命名旧题", core.read_doc("测试之书", "06-章节摘要.md")["text"])
+        self.assertIn("第 1 章 未命名旧题", core.read_doc("测试之书", "03-当前进度.md")["text"])
+        res = core.rename_chapter("测试之书", ch["path"], "雾起西市")
+        self.assertIn("06-章节摘要.md", res["synced"])
+        self.assertIn("03-当前进度.md", res["synced"])
+        self.assertIn("07-卷章规划.md", res["synced"])
+        summary = core.read_doc("测试之书", "06-章节摘要.md")["text"]
+        self.assertIn("## 第 1 章 雾起西市", summary)
+        self.assertNotIn("未命名旧题", summary)
+        progress = core.read_doc("测试之书", "03-当前进度.md")["text"]
+        self.assertNotIn("未命名旧题", progress)
+        self.assertIn("第 1 章 雾起西市", progress)
+        plan = core.read_doc("测试之书", "07-卷章规划.md")["text"]
+        self.assertIn("| 第 1 章 | 雾起西市 |", plan)
+        self.assertNotIn("未命名旧题", plan)
 
 
 if __name__ == "__main__":

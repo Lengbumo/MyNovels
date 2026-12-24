@@ -638,9 +638,11 @@ def create_chapter(book, title="", num=None):
     bdir = _book_dir(book)
     cdir = _chapter_dir(bdir)
     cdir.mkdir(exist_ok=True)
-    title = _clean_chapter_title(title) or "未命名"
+    title = _clean_chapter_title(title)
+    if not title:
+        raise UserError("请先给这一章起个标题")
     n = _int(num, 0) or _next_chapter_num(bdir)
-    filename = f"第{n:02d}章-{title}.md" if title!="未命名" else f"第{n:02d}章.md"
+    filename = f"第{n:02d}章-{title}.md"
     path = cdir / filename
     if path.exists():
         raise UserError(f"第 {n} 章已经存在了，换一章吧")
@@ -862,6 +864,42 @@ def _tail_excerpt(text, n=140):
     return "…" + t[-n:]
 
 
+def _sync_chapter_title_refs(book, num, old_title, new_title):
+    """章节改名后，把《章节摘要》标题、《当前进度》里的「第 N 章 旧标题」和《卷章规划》节拍表里的标题一起改掉。"""
+    if old_title == new_title:
+        return []
+    bdir = _book_dir(book)
+    changed = []
+    new_ref = f"第 {num} 章 {new_title}"
+    raw = _read_book_doc(bdir, "06-章节摘要.md")
+    if raw.strip():
+        new_raw = re.sub(rf"^## 第 {num} 章 [^\n]*$", f"## {new_ref}", raw, flags=re.M)
+        if new_raw != raw:
+            write_doc(book, "06-章节摘要.md", new_raw, None)
+            changed.append("06-章节摘要.md")
+    raw = _read_book_doc(bdir, "03-当前进度.md")
+    if raw.strip() and old_title:
+        new_raw = raw.replace(f"第 {num} 章 {old_title}", new_ref)
+        if new_raw != raw:
+            write_doc(book, "03-当前进度.md", new_raw, None)
+            changed.append("03-当前进度.md")
+    raw = _read_book_doc(bdir, "07-卷章规划.md")
+    if raw.strip():
+        prefix, body = strip_frontmatter(raw)
+        beat = next((t for t in parse_markdown_tables(body) if "节拍" in (t.get("heading") or "")), None)
+        if beat and beat.get("row_lines"):
+            lines = body.splitlines()
+            for idx, row in enumerate(beat["rows"]):
+                cells = (row + [""] * 6)[:6]
+                if _first_int(cells[0], 0) == num:
+                    cells[1] = new_title
+                    lines[beat["row_lines"][idx]] = "| " + " | ".join(cells) + " |"
+                    write_doc(book, "07-卷章规划.md", prefix + "\n".join(lines) + "\n", None)
+                    changed.append("07-卷章规划.md")
+                    break
+    return changed
+
+
 def rename_chapter(book, rel, new_title):
     bdir = _book_dir(book)
     path = _doc_path(book, rel)
@@ -873,7 +911,9 @@ def rename_chapter(book, rel, new_title):
         raise UserError("章节标题不能为空")
     raw = path.read_text(encoding="utf-8-sig", errors="replace")
     fm, _ = parse_frontmatter(raw)
-    num = _int(fm.get("chapter"), 0) or _chapter_meta(path)["num"] or 1
+    meta = _chapter_meta(path)
+    num = _int(fm.get("chapter"), 0) or meta["num"] or 1
+    old_title = meta["title"]
     new_name = f"第{num:02d}章-{title}.md"
     new_path = path.with_name(new_name)
     if new_path != path and new_path.exists():
@@ -888,7 +928,10 @@ def rename_chapter(book, rel, new_title):
             path.unlink()
         except OSError:
             pass
-    return read_doc(book, f"{CHAPTER_DIR}/{new_name}")
+    synced = _sync_chapter_title_refs(book, num, old_title, title)
+    payload = read_doc(book, f"{CHAPTER_DIR}/{new_name}")
+    payload["synced"] = synced
+    return payload
 
 
 # --------------------------------------------------------------------------

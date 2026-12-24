@@ -1129,10 +1129,10 @@
   function showNewChapterModal() {
     const nextNum = state.book.next_chapter || (Math.max(0, ...state.book.chapters.map(c => c.num || 0)) + 1);
     openModal(`<h2>新建章节</h2>
-      <p class="modal-lede">第 ${nextNum} 章。起个标题，想不出来也可以先空着，之后再改。</p>
+      <p class="modal-lede">第 ${nextNum} 章。先给这一章起个标题——之后的摘要卡、当前进度都会引用它，事后再改容易对不上。</p>
       <form id="newChapterForm" novalidate>
-        <div class="form-field"><label for="ncTitle">章节标题 <span class="opt">（可不填）</span></label>
-          <input id="ncTitle" name="title" maxlength="40" placeholder="例如：雾起西市" autocomplete="off"></div>
+        <div class="form-field"><label for="ncTitle">章节标题</label>
+          <input id="ncTitle" name="title" maxlength="40" placeholder="例如：雾起西市" autocomplete="off" required></div>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" data-close>取消</button>
           <button type="submit" class="btn btn-primary" id="ncSubmit">开始写这一章</button>
@@ -1141,11 +1141,13 @@
       const form = root.querySelector('#newChapterForm');
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        const title = root.querySelector('#ncTitle').value.trim();
+        if (!title) { toast('先给这一章起个标题', { type: 'error' }); root.querySelector('#ncTitle').focus(); return; }
         const btn = root.querySelector('#ncSubmit');
         btn.disabled = true; btn.textContent = '正在建…';
         try {
           const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters`, {
-            method: 'POST', body: { title: root.querySelector('#ncTitle').value.trim() },
+            method: 'POST', body: { title },
           });
           closeModal();
           state.book = data.book;
@@ -1221,6 +1223,7 @@
         <button type="button" class="btn btn-primary" id="nextChCreate">创建并开始写</button></div>`, (root) => {
       root.querySelector('#nextChCreate').addEventListener('click', async () => {
         const title = (root.querySelector('#nextChTitle').value || '').trim();
+        if (!title) { toast('先给这一章起个标题', { type: 'error' }); root.querySelector('#nextChTitle').focus(); return; }
         try {
           const res = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters`, { method: 'POST', body: { title } });
           closeModal();
@@ -1320,7 +1323,8 @@
           try { localStorage.setItem('mn-doc:' + state.book.name, state.doc.path); } catch (e) {}
           showDocContent(state.doc);
           updateDocHeader(); renderNav();
-          toast('标题改好了');
+          const syncedCount = (data.doc.synced || []).length;
+          toast(syncedCount ? `标题改好了，并同步更新了 ${syncedCount} 处档案引用` : '标题改好了');
         } catch (e) {
           toast(e.message, { type: 'error' });
           btn.disabled = false;
