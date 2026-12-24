@@ -600,6 +600,14 @@ class ConsistencyTests(CoreTestBase):
         raw = self.ch["prefix"] + self.ch["heading"] + "\n\n正文内容，雾起西市，暮鼓响过三声，雾从坊墙根慢慢涨上来。\n"
         core.write_doc("测试之书", self.ch["path"], raw, base_version=self.ch["version"])
 
+    def test_foreshadow_window_with_volume_number_is_not_overdue(self):
+        core.update_table_row("测试之书", "02-伏笔与时间线.md", "伏笔账本", None, [
+            "F09", "卷号不算章号", "第 1 卷", "第 1 卷中段（段灼追索时揭出）", "待回收", "",
+        ])
+        core.complete_chapter("测试之书", self.ch["path"])
+        kinds = {i["kind"] for i in core.consistency_report("测试之书")["issues"]}
+        self.assertNotIn("foreshadow_overdue", kinds)
+
     def test_report_reports_overdue_foreshadow_and_missing_summary(self):
         core.update_table_row("测试之书", "02-伏笔与时间线.md", "伏笔账本", None, [
             "F01", "谁放的信", "第 1 章", "第 1 章", "待回收", "",

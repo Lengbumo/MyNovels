@@ -1712,6 +1712,15 @@ def _first_number(text):
     return int(m.group(1)) if m else None
 
 
+_CHAPTER_NUM_RE = re.compile(r"第\s*(\d+)\s*(?:[~～\-—至到]\s*\d+\s*)?章")
+
+
+def _chapter_num_in(text):
+    """只认「第 N 章 / 第 N~M 章」这种章号；「第 1 卷中段」这类卷号不算回收章号。"""
+    m = _CHAPTER_NUM_RE.search(str(text or ""))
+    return int(m.group(1)) if m else None
+
+
 def consistency_report(book):
     bdir = _book_dir(book)
     meta = _book_summary(bdir)
@@ -1730,7 +1739,7 @@ def consistency_report(book):
                     "message": f"伏笔 {r['id']} 已标记「已回收」，但没写回收说明或章节。",
                 })
             continue
-        due = _first_number(r.get("window"))
+        due = _chapter_num_in(r.get("window"))
         if due is not None and due < next_num:
             issues.append({
                 "level": "warn", "kind": "foreshadow_overdue",
