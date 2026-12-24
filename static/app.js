@@ -319,6 +319,8 @@
       if (target) await openDoc(target);
       applyAssistantOpen();
       applySidebarOpen();
+      setFocusMode(false);
+      refreshDailyGoal(true);
     } catch (e) {
       toast(e.message, { type: 'error' });
     }
@@ -326,6 +328,7 @@
 
   async function goShelf() {
     if (state.doc && state.dirty) await saveNow();
+    setFocusMode(false);
     try { await refreshBootstrap(); } catch (e) {}
     state.book = null; state.doc = null; state.dirty = false;
     renderShelf();
@@ -355,6 +358,7 @@
         <button type="button" class="btn btn-ghost btn-sm" id="historyBtn" title="查看并恢复历史版本"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">历史</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="candidatesBtn" title="查看保存过的候选稿"><svg class="icon"><use href="#i-copy"/></svg><span class="long-label">候选稿</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="renameBtn"><svg class="icon"><use href="#i-pencil"/></svg><span class="long-label">改标题</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="focusBtn" title="专注模式：隐藏侧栏和写作助手（Esc 退出）"><svg class="icon"><use href="#i-eye"/></svg><span class="long-label">专注</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="exportBtn" title="导出成品或备份整库"><svg class="icon"><use href="#i-folder"/></svg><span class="long-label">导出</span></button>
         <button type="button" class="btn ${status === '定稿' ? 'btn-ghost' : 'btn-primary'} btn-sm" id="completeBtn" ${status === '定稿' ? 'disabled' : ''}><svg class="icon"><use href="#i-check"/></svg>${status === '定稿' ? '已定稿' : '完成本章'}</button>`;
     } else {
@@ -499,6 +503,7 @@
       if (state.book) state.book.total_words = state.book.chapters.reduce((s, c) => s + (c.words || 0), 0);
       if (state.book) renderNav();
       updateWordStatus();
+      refreshDailyGoal();
       return true;
     } catch (e) {
       if (e.status === 409) { showConflictModal(); return false; }
@@ -1168,9 +1173,107 @@
       showDocContent(state.doc);
       updateDocHeader(); updateWordStatus(); renderNav(); setSaveState('saved');
       updateAssistantState();
+      refreshDailyGoal(true);
       toast('这一章已完成，《当前进度》也帮你更新好了');
+      showNextStep();
     } catch (e) {
       toast(e.message, { type: 'error' });
+    }
+  }
+
+  // ---------- 写完一章后的下一步引导 / 每日目标 / 专注模式 ----------
+  function showNextStep() {
+    if (!state.doc || !state.doc.is_chapter) return;
+    const ch = (state.book.chapters || []).find(c => c.path === state.doc.path) || {};
+    const num = ch.num || 0;
+    const next = num + 1;
+    openModal(`<h2>第 ${num} 章完成，下一步做点什么？</h2>
+      <p class="modal-lede">定稿之后顺手把长篇的「记忆」补上，后面写起来会省很多事。</p>
+      <div class="next-step-list">
+        <button type="button" class="next-step" data-next="summary"><b>① 生成本章摘要卡</b><span>写后续章节时，写作包会自动带上最近几章的摘要。</span></button>
+        <button type="button" class="next-step" data-next="archive"><b>② 提取档案变更候选</b><span>把本章的人物状态、关系、伏笔变化整理成待确认清单。</span></button>
+        <button type="button" class="next-step" data-next="outline"><b>③ 出第 ${next} 章细纲</b><span>基于最新进度，列出场景节拍和章末钩子。</span></button>
+        <button type="button" class="next-step" data-next="next"><b>④ 直接新建第 ${next} 章开写</b><span>新开一章空白稿纸，写作包会自动带入前情与摘要。</span></button>
+      </div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>先歇会儿</button></div>`, (root) => {
+      root.querySelector('.next-step-list').addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-next]');
+        if (!b) return;
+        const act = b.dataset.next;
+        closeModal();
+        if (act === 'next') { await createNextChapter(); return; }
+        setAsstKind(act);
+        openAssistant();
+        const label = act === 'summary' ? '章节摘要' : act === 'archive' ? '档案变更候选' : '出细纲';
+        toast(`已切到「${label}」：点「让 AI 直接写」或「复制写作包」`);
+      });
+    }, { className: 'modal-card-next', focusFirst: false });
+  }
+
+  async function createNextChapter() {
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(state.book.name)}/chapters`, { method: 'POST', body: {} });
+      state.book = res.book;
+      renderNav();
+      await openDoc(res.doc.path);
+      toast('新章节建好了，直接开写吧');
+    } catch (e) { toast(e.message, { type: 'error' }); }
+  }
+
+  const DAILY_GOAL_KEY = 'mn-daily-goal';
+  let _dailyFetchAt = 0;
+  function getDailyGoal() {
+    let v = 2000;
+    try {
+      const raw = parseInt(localStorage.getItem(DAILY_GOAL_KEY) || '', 10);
+      if (raw >= 100 && raw <= 50000) v = raw;
+    } catch (e) { /* 忽略 */ }
+    return v;
+  }
+  function setDailyGoal(v) {
+    try { localStorage.setItem(DAILY_GOAL_KEY, String(v)); } catch (e) { /* 忽略 */ }
+  }
+  function paintDailyGoal(today) {
+    const el = $('#dailyGoalBtn');
+    if (!el) return;
+    const goal = getDailyGoal();
+    const done = today >= goal;
+    el.textContent = done ? `今日 ${fmt(today)} 字 · 目标已达成 ✓` : `今日 ${fmt(today)} / ${fmt(goal)} 字`;
+    el.classList.toggle('done', done);
+  }
+  async function refreshDailyGoal(force = false) {
+    if (!state.book) return;
+    if (!force && Date.now() - _dailyFetchAt < 5000) { paintDailyGoal(state.dailyWords || 0); return; }
+    _dailyFetchAt = Date.now();
+    try {
+      const st = await api(`/api/books/${encodeURIComponent(state.book.name)}/stats`);
+      state.dailyWords = st.today_words || 0;
+    } catch (e) { /* 忽略 */ }
+    paintDailyGoal(state.dailyWords || 0);
+  }
+  function editDailyGoal() {
+    const cur = getDailyGoal();
+    openModal(`<h2>每日字数目标</h2>
+      <p class="modal-lede">设置每天想写的字数，状态栏会显示今天的进度。这个设置只保存在这台电脑上。</p>
+      <div class="form-field"><label for="dailyGoalInput">每日目标字数</label>
+        <input id="dailyGoalInput" type="number" min="100" max="50000" step="100" value="${cur}" class="bk-note"></div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-primary" id="dailyGoalSave">保存目标</button></div>`, (root) => {
+      root.querySelector('#dailyGoalSave').addEventListener('click', () => {
+        const v = parseInt(root.querySelector('#dailyGoalInput').value, 10);
+        if (!(v >= 100 && v <= 50000)) { toast('目标字数请填 100 到 50000 之间', { type: 'error' }); return; }
+        setDailyGoal(v);
+        closeModal();
+        paintDailyGoal(state.dailyWords || 0);
+        toast(`每日目标已设为 ${fmt(v)} 字`);
+      });
+    }, { className: 'modal-card-daily', focusFirst: true });
+  }
+
+  function setFocusMode(on) {
+    document.body.classList.toggle('focus-mode', !!on);
+    if (on) {
+      try { closeMobileSidebar(); } catch (e) { /* 忽略 */ }
     }
   }
 
@@ -4112,7 +4215,12 @@
       else if (e.target.closest('#candidatesBtn')) showCandidates();
       else if (e.target.closest('#exportBtn')) showExportModal();
       else if (e.target.closest('#storyMapBtn')) showStoryMap();
+      else if (e.target.closest('#focusBtn')) setFocusMode(!document.body.classList.contains('focus-mode'));
     });
+    const dailyBtn = $('#dailyGoalBtn');
+    if (dailyBtn) dailyBtn.addEventListener('click', editDailyGoal);
+    const focusExit = $('#focusExitBtn');
+    if (focusExit) focusExit.addEventListener('click', () => setFocusMode(false));
     $('#assistant').addEventListener('click', (e) => {
       const qb = e.target.closest('.quick-btn');
       if (qb && qb.dataset.kind) setAsstKind(qb.dataset.kind);
@@ -4186,6 +4294,9 @@
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
         if (state.view === 'workspace') showSearchModal();
+      }
+      if (e.key === 'Escape' && document.body.classList.contains('focus-mode') && !modal.open) {
+        setFocusMode(false);
       }
     });
 
