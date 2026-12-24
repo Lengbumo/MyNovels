@@ -192,6 +192,23 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class AutoBackupThrottleTests(BackupTestBase):
+    def test_first_check_runs_even_when_monotonic_is_small(self):
+        """回归：有的环境（如刚开机 / 打包版 Python 3.9）time.monotonic() 小于 3600，首次检查不能被跳过。"""
+        import app as appmod
+        from unittest.mock import patch
+        appmod._LAST_AUTO_BACKUP_CHECK = None
+        appmod._LAST_AUTO_BACKUP_ERROR = ""
+        with patch.object(appmod.time, "monotonic", return_value=0.5):
+            meta = appmod._maybe_auto_backup()
+        self.assertIsNotNone(meta)
+        self.assertTrue(meta["name"].endswith("-auto.zip"))
+        # 一小时内第二次不再重复备份
+        with patch.object(appmod.time, "monotonic", return_value=100.0):
+            self.assertIsNone(appmod._maybe_auto_backup())
+        appmod._LAST_AUTO_BACKUP_CHECK = None
+
+
 class AutoBackupTests(BackupTestBase):
     def test_maybe_daily_backup_once_per_day(self):
         first = backup.maybe_daily_backup()

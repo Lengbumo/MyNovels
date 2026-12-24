@@ -86,7 +86,8 @@ def _cancel_ai_run(run_id):
 
 
 TASK_LOG_PATH = BASE_DIR / ".runtime" / "ai-tasks.json"
-_LAST_AUTO_BACKUP_CHECK = 0.0
+_LAST_AUTO_BACKUP_CHECK = None   # 注意：不能用 0.0 当初始值——有的环境开机不久 monotonic() 本身就小于 3600
+_LAST_AUTO_BACKUP_ERROR = ""
 _AUTO_BACKUP_LOCK = threading.Lock()
 _TASK_LOG_LOCK = threading.Lock()
 TASK_LOG_LIMIT = 500
@@ -146,17 +147,24 @@ def _list_tasks(book=None, limit=30):
 
 
 def _maybe_auto_backup():
-    """每天第一次打开时自动整库备份一次（进程内每小时最多检查一次，失败静默）。"""
-    global _LAST_AUTO_BACKUP_CHECK
+    """每天第一次打开时自动整库备份一次（进程内每小时最多检查一次；失败不打断启动，只记下原因）。"""
+    global _LAST_AUTO_BACKUP_CHECK, _LAST_AUTO_BACKUP_ERROR
     now = time.monotonic()
-    if now - _LAST_AUTO_BACKUP_CHECK < 3600:
+    if _LAST_AUTO_BACKUP_CHECK is not None and now - _LAST_AUTO_BACKUP_CHECK < 3600:
         return None
     if not _AUTO_BACKUP_LOCK.acquire(blocking=False):
         return None
     try:
         _LAST_AUTO_BACKUP_CHECK = now
-        return backup.maybe_daily_backup()
-    except Exception:  # noqa: BLE001
+        meta = backup.maybe_daily_backup()
+        _LAST_AUTO_BACKUP_ERROR = ""
+        return meta
+    except Exception as exc:  # noqa: BLE001
+        _LAST_AUTO_BACKUP_ERROR = repr(exc)[:300]
+        try:
+            sys.stderr.write("自动备份失败：%r\n" % (exc,))
+        except Exception:  # noqa: BLE001
+            pass
         return None
     finally:
         _AUTO_BACKUP_LOCK.release()
@@ -470,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
                     "items": backup.list_library_backups(),
                     "auto_daily": True, "auto_keep": backup.AUTO_KEEP,
                     "last_auto": backup.last_auto_backup_name(),
+                    "auto_error": _LAST_AUTO_BACKUP_ERROR,
                 })
             if method == "POST":
                 data = self._read_json()
