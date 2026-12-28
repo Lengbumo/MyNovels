@@ -645,7 +645,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 result = core.apply_generation(
                     name, data.get("kind", "outline"), data.get("path"),
-                    data.get("text", ""), target=data.get("target"),
+                    data.get("text", ""), target=data.get("target"), anchor=data.get("anchor"),
                 )
                 _mark_task(data.get("run_id"), "accepted", True)
                 return self._json({"result": result, "book": core.get_book(name)})

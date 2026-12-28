@@ -431,6 +431,37 @@ class RewriteAndReviewTests(CoreTestBase):
         with self.assertRaises(core.UserError):
             core.apply_generation("测试之书", "rewrite", self.ch["path"], "x", target="不存在的原文")
 
+    def test_rewrite_anchor_targets_second_occurrence(self):
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n重复的句子。\n\n中间一段。\n\n重复的句子。\n"
+        cur = core.write_doc("测试之书", self.ch["path"], raw, base_version=self.cur["version"])
+        body = cur["body"]
+        first = body.find("重复的句子。")
+        second = body.find("重复的句子。", first + 1)
+        self.assertGreater(second, first)
+        res = core.apply_generation(
+            "测试之书", "rewrite", self.ch["path"], "改写后的句子。",
+            target="重复的句子。", anchor={"start": second, "end": second + len("重复的句子。")},
+        )
+        self.assertEqual(res["body"].count("重复的句子。"), 1)
+        self.assertIn("重复的句子。\n\n中间一段。\n\n改写后的句子。", res["body"])
+
+    def test_rewrite_duplicate_without_anchor_rejected(self):
+        raw = self.ch["prefix"] + self.ch["heading"] + "\n\n重复的句子。\n\n重复的句子。\n"
+        core.write_doc("测试之书", self.ch["path"], raw, base_version=self.cur["version"])
+        with self.assertRaises(core.UserError):
+            core.apply_generation("测试之书", "rewrite", self.ch["path"], "x", target="重复的句子。")
+
+    def test_rewrite_pack_allows_archive_doc_and_custom_action(self):
+        pack = core.build_writing_pack(
+            "测试之书", "rewrite", path="00-总纲与世界观.md",
+            selection="示例选中文字。", action="custom", extra="更克制一点",
+        )
+        self.assertIn("当前文档（总纲与世界观）", pack["pack"])
+        self.assertIn("作者本次的补充要求", pack["pack"])
+        self.assertIn("更克制一点", pack["pack"])
+        self.assertIn("请按下面「作者本次的补充要求」", pack["pack"])
+        self.assertIn("示例选中文字。", pack["pack"])
+
     def test_review_pack_uses_review_modules_and_chapter_body(self):
         pack = core.build_writing_pack("测试之书", "review", path=self.ch["path"])
         self.assertIn("## 6. 复盘模式", pack["pack"])

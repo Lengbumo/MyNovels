@@ -34,6 +34,7 @@
   <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="M9.5 4.5v15"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.6 15.6L20.5 20.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.2" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.8" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
 </svg>
 
 <header class="topbar">
@@ -140,15 +141,6 @@
         <button type="button" role="tab" data-kind="polish">润色</button>
         <button type="button" role="tab" data-kind="review">审稿</button>
       </div>
-      <div class="sel-bar" id="selectionBar" hidden>
-        <span class="sel-info" id="selectionInfo">已选 0 字</span>
-        <div class="sel-actions">
-          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="expand">扩写</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="compress">压缩</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="rewrite">改写</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-rewrite="deai">去 AI 腔</button>
-        </div>
-      </div>
       <div class="rewrite-notice" id="rewriteNotice" hidden>
         <span id="rewriteText"></span>
         <button type="button" class="link-btn" id="rewriteCancel">取消选区改写</button>
@@ -166,7 +158,7 @@
       <div class="step">
         <span class="step-num">1</span>
         <div class="step-body">
-          <textarea id="extraNote" class="asst-input note-input" rows="4" title="右下角可以拖动，拉高或拉低" placeholder="比如：节奏再快一点…(可不填)"></textarea>
+          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…（可不填）"></textarea>
           <div class="snippet-row"><button type="button" class="link-btn snippet-btn" id="snippetsBtn">常用指令模板…</button><button type="button" class="link-btn snippet-btn" id="taskTplBtn" title="任务类型 + 固定提示词，一键套用">我的任务模板…</button></div>
           <button type="button" class="btn btn-primary btn-block" id="copyPackBtn"><svg class="icon"><use href="#i-copy"/></svg>复制写作包</button>
           <p class="hint">去你常用的 AI 粘贴发送</p>
@@ -178,7 +170,7 @@
       <div class="step">
         <span class="step-num">2</span>
         <div class="step-body">
-          <textarea id="aiReply" class="asst-input reply-input" title="右下角可以拖动，拉高或拉低" placeholder="把 AI 的回复粘贴到这里…"></textarea>
+          <textarea id="aiReply" class="asst-input reply-input" title="点击展开大窗查看/粘贴（Esc 收回）" placeholder="点一下展开粘贴：把 AI 的回复放到这里…"></textarea>
           <button type="button" class="btn btn-ink btn-block" id="applyBtn"><svg class="icon"><use href="#i-check"/></svg><span id="applyBtnText">存进《当前进度》</span></button>
         </div>
       </div>
@@ -201,6 +193,51 @@
   <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
   <button type="button" class="btn btn-ghost btn-sm focus-exit" id="focusExitBtn" title="退出专注模式（Esc）">退出专注（Esc）</button>
 </main>
+
+<dialog id="lift" class="lift" aria-label="放大编辑">
+  <div class="lift-scrim" id="liftScrim"></div>
+  <section class="lift-card" id="liftCard">
+    <header class="lift-head">
+      <div class="lift-head-copy">
+        <p class="lift-kicker" id="liftKicker">写作交代</p>
+        <p class="lift-sub" id="liftSub">这次想特别交代的（可不填）</p>
+      </div>
+      <div class="lift-head-side">
+        <span class="lift-count" id="liftCount">0 字</span>
+        <button type="button" class="lift-close" id="liftClose" title="收起（Esc）" aria-label="收起"><svg class="icon"><use href="#i-close"/></svg></button>
+      </div>
+    </header>
+    <div class="lift-body" id="liftBody"></div>
+    <footer class="lift-foot">
+      <div class="lift-keys">
+        <span><kbd>Esc</kbd> 收起</span>
+        <span><kbd>⌘</kbd><kbd>↵</kbd> <span id="liftEnterHint">复制写作包</span></span>
+      </div>
+      <div class="lift-actions" id="liftActions"></div>
+    </footer>
+  </section>
+</dialog>
+
+<div class="sel-slip" id="selSlip" role="toolbar" aria-label="对选中文字的操作" hidden>
+  <div class="sel-slip-main">
+    <span class="sel-seal" aria-hidden="true">批</span>
+    <button type="button" class="slip-btn slip-btn-primary" data-slip="rewrite">改写</button>
+    <span class="slip-sep" aria-hidden="true"></span>
+    <button type="button" class="slip-btn" data-slip="deai">去 AI 腔</button>
+    <span class="slip-sep" aria-hidden="true"></span>
+    <button type="button" class="slip-btn" data-slip="send">发到助手<svg class="icon"><use href="#i-arrow"/></svg></button>
+    <button type="button" class="slip-more" data-slip="more" title="更多：扩写 / 压缩" aria-label="更多操作"><svg class="icon"><use href="#i-more"/></svg></button>
+  </div>
+  <div class="sel-slip-more" id="slipMore" hidden>
+    <button type="button" class="slip-btn" data-slip="expand">扩写</button>
+    <button type="button" class="slip-btn" data-slip="compress">压缩</button>
+    <span class="slip-hint">只改你选中的这一段</span>
+  </div>
+  <div class="sel-slip-ask" id="slipAsk" hidden>
+    <input id="slipAskInput" type="text" maxlength="200" autocomplete="off" placeholder="想让这段怎么改？比如：更克制一点" aria-label="改写要求">
+    <button type="button" class="slip-go" id="slipAskGo" data-slip="ask-go">改写<span aria-hidden="true">↵</span></button>
+  </div>
+</div>
 
 <dialog id="modal" class="modal" aria-label="对话框">
   <div class="modal-card" id="modalCard"></div>

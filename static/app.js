@@ -57,6 +57,7 @@
     if (fn) { try { fn(); } catch (e) { /* 忽略 */ } }
   }
   function openModal(html, onMount, opts = {}) {
+    hideSelectionSlip(true);
     if (modal.open) runModalCleanup();
     modalCard.className = 'modal-card' + (opts.className ? ' ' + opts.className : '');
     modalCard.innerHTML = html;
@@ -164,7 +165,7 @@
     volume: { apply: '存进《卷章规划》', confirm: { title: '把卷纲存进《卷章规划》？', text: '会写入《卷章规划》里对应卷的「卷纲」段落，写后续章节时写作包会自动带上。', ok: '存进《卷章规划》' } },
     planning: { apply: '写进书稿档案', confirm: { title: '用这份策划案生成书稿档案？', text: '会把策划案写进《总纲与世界观》的「AI 策划案」，并把里面的人物关系、伏笔账本、故事时间线、分卷规划四张表分别填进《人物状态卡》《伏笔与时间线》《卷章规划》。对应表格原有的行会被替换，修改前会自动留历史快照。如果 AI 没有按表头输出这四张表，只会写进《总纲与世界观》。', ok: '写进书稿档案' } },
   };
-  const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔' };
+  const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔', custom: '按要求改' };
   const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向' };
 
   // ------------------------------------------------------------------
@@ -363,8 +364,8 @@
         <button type="button" class="btn ${status === '定稿' ? 'btn-ghost' : 'btn-primary'} btn-sm" id="completeBtn" ${status === '定稿' ? 'disabled' : ''}><svg class="icon"><use href="#i-check"/></svg>${status === '定稿' ? '已定稿' : '完成本章'}</button>`;
     } else {
       const core = state.book.core.find(c => c.path === doc.path);
-      $('#docKind').textContent = '书稿档案 · 直接改字就行';
-      $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
+      // $('#docKind').textContent = '书稿档案 · 直接改字就行';
+      // $('#docTitle').textContent = core ? core.label : String(doc.path).replace(/^.*\//, '').replace(/\.md$/i, '');
       actions.innerHTML = `
         <button type="button" class="btn btn-ghost btn-sm" id="planningBoardBtn" title="分卷、章节节拍与进度看板"><svg class="icon"><use href="#i-progress"/></svg><span class="long-label">卷章看板</span></button>
         <button type="button" class="btn btn-ghost btn-sm" id="storyMapBtn" title="人物关系图与故事时间线"><svg class="icon"><use href="#i-users"/></svg><span class="long-label">人物与时间线</span></button>
@@ -392,8 +393,7 @@
       ed.hidden = true;
     }
     state.selection = null;
-    const selBar = $('#selectionBar');
-    if (selBar) selBar.hidden = true;
+    hideSelectionSlip(true);
     updateRewriteNotice();
     updateDocOutline(true);
   }
@@ -1471,7 +1471,8 @@
 
   function updateAssistantState() {
     const kind = state.assistant.kind;
-    const ok = userCanUse(kind);
+    const rwPending = !!(state.rewrite && state.doc && state.rewrite.path === state.doc.path);
+    const ok = rwPending || userCanUse(kind);
     const busy = state.assistant.busy;
     const hasProvider = aiProviders().length > 0;
     $('#applyBtn').disabled = !ok || busy;
@@ -1490,7 +1491,7 @@
     state.rewrite = null;
     $$('#assistant .seg button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
     $$('#assistant .quick-btn').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
-    $('#applyBtnText').textContent = ASSISTANT_COPY[kind].apply;
+    refreshApplyBtnLabel();
     updateRewriteNotice();
     updateAssistantState();
   }
@@ -1900,9 +1901,17 @@
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>正在整理写作包…';
     try {
-      const data = await buildPack(state.assistant.kind);
+      const rwPayload = currentRewritePayload($('#extraNote').value, null);
+      let data;
+      if (rwPayload) {
+        data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, { method: 'POST', body: rwPayload });
+        state.lastPack = data;
+        $('#packMeta').textContent = `包里装了：${data.sources.map(s => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
+      } else {
+        data = await buildPack(state.assistant.kind);
+      }
       const ok = await copyText(data.pack);
-      if (ok) toast('写作包已复制！打开你常用的 AI，粘贴发送就行');
+      if (ok) toast(rwPayload ? '改写写作包已复制！去 AI 里粘贴，再把结果贴回回复框' : '写作包已复制！打开你常用的 AI，粘贴发送就行');
       else openPackModal(data, '没能自动复制，请在这里手动选中复制：');
     } catch (e) {
       toast(e.message, { type: 'error' });
@@ -1914,43 +1923,196 @@
 
   async function onPeekPack() {
     try {
+      const rwPayload = currentRewritePayload($('#extraNote').value, null);
+      if (rwPayload) {
+        const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, { method: 'POST', body: rwPayload });
+        state.lastPack = data;
+        openPackModal(data);
+        return;
+      }
       const data = await buildPack(state.assistant.kind);
       openPackModal(data);
     } catch (e) { toast(e.message, { type: 'error' }); }
   }
 
-  // ---------- 选区改写 ----------
-  function currentSelectionInfo() {
-    const ed = $('#editor');
-    if (!ed || ed.hidden || !state.doc || !state.doc.is_chapter) return null;
-    const start = ed.selectionStart || 0;
-    const end = ed.selectionEnd || 0;
-    if (start === end) return null;
-    const text = ed.value.slice(start, end).trim();
-    if (!text) return null;
-    return { path: state.doc.path, text };
+  // ---------- 选区浮条（朱批小笺）与选区改写 ----------
+  const slipState = { el: null, info: null, raf: 0 };
+  let _measureMirror = null;
+
+  function hideSelectionSlip(reset = false) {
+    const el = slipState.el;
+    if (el && !el.hidden) {
+      el.classList.remove('is-in');
+      el.hidden = true;
+    }
+    if (reset) {
+      slipState.info = null;
+      const ask = $('#slipAsk'); if (ask) ask.hidden = true;
+      const more = $('#slipMore'); if (more) more.hidden = true;
+      const moreBtn = el ? el.querySelector('[data-slip="more"]') : null;
+      if (moreBtn) moreBtn.classList.remove('on');
+      const input = $('#slipAskInput'); if (input) input.value = '';
+    }
   }
 
-  function updateSelectionBar() {
-    const bar = $('#selectionBar');
-    if (!bar) return;
-    const info = currentSelectionInfo();
+  function readSelectionSnapshot() {
+    if (!state.doc) return null;
+    if (state.doc.is_chapter) {
+      const ed = $('#editor');
+      if (!ed || ed.hidden) return null;
+      if (document.activeElement !== ed) return null;
+      const s = ed.selectionStart || 0, e = ed.selectionEnd || 0;
+      if (s === e) return null;
+      const raw = ed.value.slice(s, e);
+      const text = raw.trim();
+      if (!text) return null;
+      const lead = raw.indexOf(text);
+      return { path: state.doc.path, text, kind: 'chapter', anchor: { start: s + lead, end: s + lead + text.length } };
+    }
+    const rich = $('#richEditor');
+    const sel = window.getSelection();
+    if (!rich || rich.hidden || !sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const ae = document.activeElement;
+    if (!(ae === rich || (ae && rich.contains(ae)))) return null;
+    const range = sel.getRangeAt(0);
+    if (!rich.contains(range.commonAncestorContainer)) return null;
+    const text = String(range.toString() || '').trim();
+    if (!text) return null;
+    return { path: state.doc.path, text, kind: 'rich', range: range.cloneRange() };
+  }
+
+  /** 用隐藏的镜像 div 量 textarea 里某段文字的屏幕矩形（textarea 没有 Range）。 */
+  function selectionRectInTextarea(ed, start, end) {
+    const cs = getComputedStyle(ed);
+    if (!_measureMirror) {
+      _measureMirror = document.createElement('div');
+      _measureMirror.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(_measureMirror);
+    }
+    const m = _measureMirror;
+    m.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;box-sizing:border-box;border:0;';
+    m.style.width = ed.clientWidth + 'px';
+    ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'lineHeight', 'letterSpacing', 'textIndent',
+      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize', 'wordBreak'
+    ].forEach((prop) => { m.style[prop] = cs[prop]; });
+    m.textContent = ed.value.slice(0, start);
+    const span = document.createElement('span');
+    span.textContent = ed.value.slice(start, end) || '\u200b';
+    m.appendChild(span);
+    const er = ed.getBoundingClientRect();
+    const mr = m.getBoundingClientRect();
+    const rects = Array.from(span.getClientRects()).filter(r => r.height > 0);
+    let out = null;
+    if (rects.length) {
+      const ox = er.left + ed.clientLeft - mr.left;
+      const oy = er.top + ed.clientTop - mr.top;
+      const left = Math.min(...rects.map(r => r.left)) + ox;
+      const right = Math.max(...rects.map(r => r.right)) + ox;
+      const top = Math.min(...rects.map(r => r.top)) + oy;
+      const bottom = Math.max(...rects.map(r => r.bottom)) + oy;
+      out = { left, right, top, bottom, width: right - left, height: bottom - top };
+    }
+    m.textContent = '';
+    return out;
+  }
+
+  function selectionRectInRich(range) {
+    const rects = Array.from(range.getClientRects()).filter(r => r.height > 0);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map(r => r.left));
+    const right = Math.max(...rects.map(r => r.right));
+    const top = Math.min(...rects.map(r => r.top));
+    const bottom = Math.max(...rects.map(r => r.bottom));
+    return { left, right, top, bottom, width: right - left, height: bottom - top };
+  }
+
+  function slipAnchorRect(info) {
+    if (!info) return null;
+    if (info.kind === 'chapter') {
+      const ed = $('#editor');
+      if (!ed || ed.hidden) return null;
+      return selectionRectInTextarea(ed, info.anchor.start, info.anchor.end);
+    }
+    return selectionRectInRich(info.range);
+  }
+
+  function placeSelectionSlip(rect, animate = true) {
+    const el = slipState.el;
+    if (!el) return;
+    if (animate) el.classList.remove('is-in');
+    el.hidden = false;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const gap = 12;
+    let top = rect.top - h - gap;
+    let below = false;
+    if (top < 8) { top = rect.bottom + gap; below = true; }
+    if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
+    let left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(12, Math.min(left, window.innerWidth - w - 12));
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+    el.classList.toggle('is-below', below);
+    const ax = Math.max(20, Math.min(w - 20, rect.left + rect.width / 2 - left));
+    el.style.setProperty('--slip-arrow-x', Math.round(ax) + 'px');
+    if (animate) {
+      el.classList.remove('is-in');
+      requestAnimationFrame(() => { if (!el.hidden) el.classList.add('is-in'); });
+    } else {
+      el.classList.add('is-in');
+    }
+  }
+
+  function showSelectionSlip() {
+    if (!state.doc) return;
+    if (state.assistant.busy) return;
+    if (document.querySelector('dialog[open]')) return;
+    const info = readSelectionSnapshot();
+    if (!info) { state.selection = null; hideSelectionSlip(true); return; }
+    const prev = slipState.info;
+    if (prev && prev.path === info.path && prev.kind === info.kind && prev.text === info.text) {
+      state.selection = info;
+      return;
+    }
+    const el = slipState.el;
+    if (!el) return;
+    slipState.info = info;
     state.selection = info;
-    if (!info) { bar.hidden = true; return; }
-    bar.hidden = false;
-    const el = $('#selectionInfo');
-    if (el) el.textContent = `已选 ${fmt(info.text.length)} 字`;
+    const ask = $('#slipAsk'); if (ask) ask.hidden = true;
+    const more = $('#slipMore'); if (more) more.hidden = true;
+    const moreBtn = el.querySelector('[data-slip="more"]'); if (moreBtn) moreBtn.classList.remove('on');
+    const input = $('#slipAskInput'); if (input) input.value = '';
+    const rect = slipAnchorRect(info);
+    if (!rect) { hideSelectionSlip(true); return; }
+    placeSelectionSlip(rect, true);
+  }
+
+  function queueSlipUpdate() {
+    cancelAnimationFrame(slipState.raf);
+    slipState.raf = requestAnimationFrame(() => {
+      if (!slipState.el) return;
+      if (slipState.el.contains(document.activeElement)) return;
+      showSelectionSlip();
+    });
   }
 
   function updateRewriteNotice() {
     const el = $('#rewriteNotice');
     if (!el) return;
     const rw = state.rewrite;
-    if (!rw || !state.doc || rw.path !== state.doc.path) { el.hidden = true; return; }
+    if (!rw || !state.doc || rw.path !== state.doc.path) { el.hidden = true; refreshApplyBtnLabel(); return; }
     el.hidden = false;
     const label = REWRITE_LABELS[rw.action] || '改写';
     const tx = $('#rewriteText');
     if (tx) tx.textContent = `选区改写（${label}）：将替换选中的 ${fmt(rw.text.length)} 字`;
+    refreshApplyBtnLabel();
+  }
+
+  function refreshApplyBtnLabel() {
+    const el = $('#applyBtnText');
+    if (!el) return;
+    const rw = state.rewrite && state.doc && state.rewrite.path === state.doc.path;
+    const copy = ASSISTANT_COPY[state.assistant.kind] || {};
+    el.textContent = rw ? '替换选中的这段' : (copy.apply || '');
   }
 
   function clearRewrite() {
@@ -1958,16 +2120,33 @@
     updateRewriteNotice();
   }
 
-  async function onRewriteAction(action) {
-    const info = currentSelectionInfo();
-    if (!info) { toast('请先在正文里选中要改写的一段', { type: 'error' }); return; }
-    if (state.assistant.busy) return;
-    state.rewrite = { path: info.path, text: info.text, action };
+  function currentRewritePayload(extra, provider) {
+    const rw = state.rewrite;
+    if (!rw || !state.doc || rw.path !== state.doc.path) return null;
+    return {
+      kind: 'rewrite', path: rw.path, extra: extra || '',
+      selection: rw.text, action: rw.action,
+      engine: provider ? provider.id : '',
+    };
+  }
+
+  /** 选区浮条里发起改写：action 为 expand/compress/rewrite/deai/custom，instruction 为交代 */
+  async function startSlipRewrite(action, instruction) {
+    const info = slipState.info;
+    if (!info || !state.doc || info.path !== state.doc.path) { hideSelectionSlip(true); return; }
+    if (state.assistant.busy) { toast('AI 还在写，稍等一下', { type: 'error' }); return; }
+    hideSelectionSlip(true);
+    const act = action || 'rewrite';
+    state.rewrite = {
+      path: info.path, text: info.text, action: act, kind: info.kind,
+      anchor: info.anchor || null, range: info.range || null,
+    };
     updateRewriteNotice();
     const provider = currentAiProvider();
     const payload = {
-      kind: 'rewrite', path: info.path, extra: $('#extraNote').value,
-      selection: info.text, action, engine: provider ? provider.id : '',
+      kind: 'rewrite', path: info.path,
+      extra: (instruction || '').trim() || $('#extraNote').value,
+      selection: info.text, action: act, engine: provider ? provider.id : '',
     };
     if (provider) {
       if (state.dirty) await saveNow();
@@ -1977,8 +2156,260 @@
     try {
       const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, { method: 'POST', body: payload });
       const ok = await copyText(data.pack);
-      toast(ok ? '改写写作包已复制：去 AI 里粘贴，再把结果贴回下面的框' : '没能自动复制，请检查剪贴板权限', ok ? {} : { type: 'error' });
+      toast(ok ? '改写写作包已复制：去 AI 里粘贴，再把结果贴回回复框' : '没能自动复制，请检查剪贴板权限', ok ? {} : { type: 'error' });
     } catch (e) { toast(e.message, { type: 'error' }); clearRewrite(); }
+  }
+
+  function sendSelectionToAssistant() {
+    const info = slipState.info;
+    if (!info || !state.doc || info.path !== state.doc.path) return;
+    state.rewrite = {
+      path: info.path, text: info.text, action: 'rewrite', kind: info.kind,
+      anchor: info.anchor || null, range: info.range || null,
+    };
+    updateRewriteNotice();
+    hideSelectionSlip(true);
+    openAssistant();
+    toast('已把选中的这段带到写作助手：交代里写好要求，再点「复制写作包」或「让 AI 直接写」');
+    setTimeout(() => {
+      const ta = $('#extraNote');
+      if (!ta) return;
+      try { ta.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+      if (!liftState) ta.focus();
+    }, 80);
+  }
+
+  function onSlipClick(e) {
+    const btn = e.target.closest('[data-slip]');
+    if (!btn) return;
+    const act = btn.dataset.slip;
+    const el = slipState.el;
+    const more = $('#slipMore');
+    const ask = $('#slipAsk');
+    const info = slipState.info;
+    if (act === 'more') {
+      const next = !!(more && more.hidden);
+      if (more) more.hidden = !next;
+      if (ask) ask.hidden = true;
+      btn.classList.toggle('on', next);
+      const rect = info ? slipAnchorRect(info) : null;
+      if (rect) placeSelectionSlip(rect, false);
+      return;
+    }
+    if (act === 'rewrite') {
+      const opening = !!(ask && ask.hidden);
+      if (ask) ask.hidden = !opening;
+      if (more) more.hidden = true;
+      const moreBtn = el ? el.querySelector('[data-slip="more"]') : null;
+      if (moreBtn) moreBtn.classList.remove('on');
+      const input = $('#slipAskInput');
+      if (input) {
+        input.value = '';
+        if (opening) setTimeout(() => { try { input.focus(); } catch (err) {} }, 20);
+      }
+      const rect = info ? slipAnchorRect(info) : null;
+      if (rect) placeSelectionSlip(rect, false);
+      return;
+    }
+    if (act === 'ask-go') {
+      const input = $('#slipAskInput');
+      const text = (input && input.value || '').trim();
+      startSlipRewrite(text ? 'custom' : 'rewrite', text);
+      return;
+    }
+    if (act === 'send') { sendSelectionToAssistant(); return; }
+    startSlipRewrite(act);
+  }
+
+  // ---------- 提灯：点击右栏文本框，居中放大 ----------
+  let liftState = null;
+  const LIFT_META = {
+    extraNote: { kicker: '写作交代', sub: '这次想特别交代的（可不填）', enterHint: '复制写作包' },
+    aiReply: { kicker: 'AI 回复', sub: '把 AI 的回复粘贴到这里', enterHint: '用上' },
+  };
+
+  function prefersReducedMotion() {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; }
+  }
+
+  function updateLiftCount() {
+    const el = $('#liftCount');
+    if (!el || !liftState) return;
+    el.textContent = `${fmt(countWordsClient(liftState.ta.value))} 字`;
+  }
+
+  function liftActionsHtml(id) {
+    if (id === 'extraNote') {
+      if (aiProviders().length) {
+        return `<button type="button" class="btn btn-ghost btn-sm" data-lift="close">收起</button>
+          <button type="button" class="btn btn-soft btn-sm" data-lift="copy-pack">复制写作包</button>
+          <button type="button" class="btn btn-primary btn-sm" data-lift="run-ai"><svg class="icon"><use href="#i-spark"/></svg>让 AI 直接写</button>`;
+      }
+      return `<button type="button" class="btn btn-ghost btn-sm" data-lift="close">收起</button>
+        <button type="button" class="btn btn-primary btn-sm" data-lift="copy-pack"><svg class="icon"><use href="#i-copy"/></svg>复制写作包</button>`;
+    }
+    const labelEl = $('#applyBtnText');
+    const label = labelEl ? labelEl.textContent : '用上';
+    return `<button type="button" class="btn btn-ghost btn-sm" data-lift="close">收起</button>
+      <button type="button" class="btn btn-primary btn-sm" data-lift="apply"><svg class="icon"><use href="#i-check"/></svg>${esc(label)}</button>`;
+  }
+
+  function liftPrimaryAction() {
+    if (!liftState) return null;
+    if (liftState.id === 'aiReply') return 'apply';
+    return aiProviders().length ? 'run-ai' : 'copy-pack';
+  }
+
+  function animateLiftShell(from, to, duration, easing, fadeOut, radiusFrom, radiusTo) {
+    const lift = $('#lift');
+    if (!lift) return null;
+    const g = document.createElement('div');
+    g.className = 'lift-ghost';
+    g.style.left = from.left + 'px';
+    g.style.top = from.top + 'px';
+    g.style.width = from.width + 'px';
+    g.style.height = from.height + 'px';
+    lift.appendChild(g);
+    const dx = (to.left + to.width / 2) - (from.left + from.width / 2);
+    const dy = (to.top + to.height / 2) - (from.top + from.height / 2);
+    const sx = Math.max(0.02, to.width / Math.max(1, from.width));
+    const sy = Math.max(0.02, to.height / Math.max(1, from.height));
+    const frames = [
+      { transform: 'translate(0px, 0px) scale(1, 1)', borderRadius: radiusFrom, opacity: 1 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: radiusTo, opacity: fadeOut ? 0 : 1 },
+    ];
+    let anim;
+    try { anim = g.animate(frames, { duration, easing }); } catch (e) { g.remove(); return null; }
+    return { el: g, anim };
+  }
+
+  function openLift(id) {
+    if (liftState) return;
+    const ta = $('#' + id);
+    const lift = $('#lift');
+    if (!ta || !lift) return;
+    hideSelectionSlip(true);
+    const meta = LIFT_META[id] || LIFT_META.extraNote;
+    const origin = ta.getBoundingClientRect();
+    liftState = { id, ta, parent: ta.parentNode, next: ta.nextSibling, origin, prevHeight: ta.style.height };
+    $('#liftKicker').textContent = meta.kicker;
+    $('#liftSub').textContent = meta.sub;
+    $('#liftEnterHint').textContent = meta.enterHint;
+    $('#liftActions').innerHTML = liftActionsHtml(id);
+    ta.classList.add('lift-textarea');
+    ta.classList.toggle('reply-mode', id === 'aiReply');
+    ta.style.height = '';
+    $('#liftBody').appendChild(ta);
+    updateLiftCount();
+    document.documentElement.classList.add('lift-open');
+    lift.showModal();
+
+    const card = $('#liftCard');
+    const r1 = card.getBoundingClientRect();
+    const scrim = $('#liftScrim');
+    if (prefersReducedMotion()) {
+      try { card.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' }); } catch (e) {}
+    } else {
+      try { scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: 'ease-out', fill: 'both' }); } catch (e) {}
+      const shell = animateLiftShell(origin, r1, 400, 'cubic-bezier(.16,1,.3,1)', true, '9px', '18px');
+      if (shell) shell.anim.finished.then(() => shell.el.remove()).catch(() => shell.el.remove());
+      try {
+        card.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
+          { duration: 220, delay: 180, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'both' });
+      } catch (e) {}
+    }
+    setTimeout(() => {
+      if (!liftState) return;
+      try { ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); } catch (e) {}
+    }, 60);
+  }
+
+  function closeLift() {
+    return new Promise((resolve) => {
+      const st = liftState;
+      const lift = $('#lift');
+      if (!st || !lift) { resolve(); return; }
+      liftState = null;   // 防重入
+      const ta = st.ta;
+      const card = $('#liftCard');
+      const from = card.getBoundingClientRect();
+      ta.classList.remove('lift-textarea', 'reply-mode');
+      ta.style.height = st.prevHeight || '';
+      if (st.next && st.next.parentNode === st.parent) st.parent.insertBefore(ta, st.next);
+      else st.parent.appendChild(ta);
+      document.documentElement.classList.remove('lift-open');
+
+      const finish = () => {
+        try { lift.close(); } catch (e) {}
+        try { ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); } catch (e) {}
+        ta.classList.remove('is-returned');
+        void ta.offsetWidth;
+        ta.classList.add('is-returned');
+        setTimeout(() => ta.classList.remove('is-returned'), 1300);
+        resolve();
+      };
+
+      if (prefersReducedMotion()) {
+        try {
+          card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, easing: 'ease-in' }).finished.then(finish).catch(finish);
+        } catch (e) { finish(); }
+        return;
+      }
+      const to = ta.getBoundingClientRect();
+      const scrim = $('#liftScrim');
+      try {
+        card.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(8px)' }], { duration: 120, easing: 'ease-out', fill: 'forwards' });
+        scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease-in', fill: 'forwards' });
+      } catch (e) {}
+      const shell = animateLiftShell(from, to, 280, 'cubic-bezier(.2,0,0,1)', false, '18px', '9px');
+      if (shell) shell.anim.finished.then(() => { shell.el.remove(); finish(); }).catch(() => { try { shell.el.remove(); } catch (e) {} finish(); });
+      else setTimeout(finish, 180);
+    });
+  }
+
+  function runLiftAction(act) {
+    if (!act) return;
+    if (act === 'close') { closeLift(); return; }
+    closeLift().then(() => {
+      if (act === 'copy-pack') onCopyPack();
+      else if (act === 'run-ai') onRunLocalAI();
+      else if (act === 'apply') onApplyReply();
+    });
+  }
+
+  function onLiftAction(e) {
+    const btn = e.target.closest('[data-lift]');
+    if (!btn) return;
+    runLiftAction(btn.dataset.lift);
+  }
+
+  function bindLiftUI() {
+    const lift = $('#lift');
+    if (!lift) return;
+    lift.addEventListener('click', (e) => {
+      if (e.target === lift || e.target === $('#liftScrim')) closeLift();
+    });
+    lift.addEventListener('cancel', (e) => { e.preventDefault(); closeLift(); });
+    lift.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runLiftAction(liftPrimaryAction());
+      }
+    });
+    const closeBtn = $('#liftClose');
+    if (closeBtn) closeBtn.addEventListener('click', () => closeLift());
+    const actions = $('#liftActions');
+    if (actions) actions.addEventListener('click', onLiftAction);
+    ['extraNote', 'aiReply'].forEach((id) => {
+      const ta = $('#' + id);
+      if (!ta) return;
+      ta.addEventListener('click', () => {
+        if (liftState) return;
+        if ((ta.selectionEnd || 0) !== (ta.selectionStart || 0)) return;   // 正在拖选文字，不展开
+        openLift(id);
+      });
+      ta.addEventListener('input', updateLiftCount);
+    });
   }
 
   // ---------- 对比预览与段落采纳 ----------
@@ -2073,12 +2504,87 @@
     }, { className: 'modal-card-diff' });
   }
 
+  /** 档案（richEditor）就地改写：用保存的 Range 替换，不走后端 apply。 */
+  async function applyRichRewrite(reply) {
+    const rw = state.rewrite;
+    const rich = $('#richEditor');
+    if (!rw || !rich || rich.hidden) return false;
+    if (!rw.range || !rich.contains(rw.range.commonAncestorContainer) || String(rw.range.toString() || '').trim() !== rw.text) {
+      toast('原文已经变过了，请重新选中再改', { type: 'error' });
+      return false;
+    }
+    const prevRaw = state.doc ? state.doc.text : '';
+    const sel = window.getSelection();
+    if (!sel) return false;
+    sel.removeAllRanges();
+    sel.addRange(rw.range);
+    insertRichText(reply);
+    normalizeRichBlocks(rich);
+    richInput();
+    const saved = await saveNow(true);
+    if (!saved) return false;
+    if (state.doc) state.lastApply = { path: state.doc.path, prev_text: prevRaw, version: state.doc.version };
+    $('#aiReply').value = '';
+    state.rewrite = null;
+    state.lastRun = null;
+    updateRewriteNotice();
+    updateAssistantState();
+    revealRichSelection();
+    toast('选中的片段已经替换好啦', { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 });
+    return true;
+  }
+
+  function revealRichSelection() {
+    const wrap = $('#paperWrap');
+    const sel = window.getSelection();
+    if (!wrap || !sel || !sel.rangeCount) return;
+    let rect = null;
+    try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch (e) {}
+    if (!rect) return;
+    const wr = wrap.getBoundingClientRect();
+    if (rect.top < wr.top + 80 || rect.bottom > wr.bottom - 60) {
+      wrap.scrollTo({ top: Math.max(0, wrap.scrollTop + rect.top - wr.top - wr.height * 0.35), behavior: 'smooth' });
+    }
+  }
+
+  /** 应用成功后把视口带到改动处：选中改动文本 1.6 秒再收起。 */
+  function revealAfterApply(kind, reply) {
+    if (!state.doc || !state.doc.is_chapter) return;
+    const ed = $('#editor');
+    const wrap = $('#paperWrap');
+    if (!ed || !wrap) return;
+    const val = ed.value || '';
+    const needle = String(reply || '').trim();
+    if (!needle) return;
+    let pos = val.indexOf(needle);
+    let len = needle.length;
+    if (kind === 'continue' && pos < 0) { pos = Math.max(0, val.length - needle.length); }
+    if (pos < 0) return;
+    const rect = selectionRectInTextarea(ed, pos, pos + Math.max(1, Math.min(len, 1)));
+    if (rect) {
+      const wr = wrap.getBoundingClientRect();
+      const top = wrap.scrollTop + rect.top - wr.top - wr.height * 0.35;
+      try { wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' }); } catch (e) { wrap.scrollTop = Math.max(0, top); }
+    }
+    try { ed.focus(); ed.setSelectionRange(pos, pos + len); } catch (e) {}
+    setTimeout(() => {
+      if (state.doc && state.doc.is_chapter && ed.value === val) {
+        try { ed.setSelectionRange(pos + len, pos + len); } catch (e) {}
+      }
+    }, 1600);
+  }
+
   async function performApply(reply, opts = {}) {
     const kind = opts.kind || state.assistant.kind;
     const target = opts.target || null;
+    if (kind === 'rewrite' && state.rewrite && state.rewrite.kind === 'rich' && state.doc && state.rewrite.path === state.doc.path) {
+      await applyRichRewrite(reply);
+      return;
+    }
     try {
       const body = { kind, path: state.doc ? state.doc.path : null, text: reply };
       if (target) body.target = target;
+      if (opts.anchor) body.anchor = opts.anchor;
       if (state.lastRun && state.lastRun.kind === kind) body.run_id = state.lastRun.id;
       const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/apply`, { method: 'POST', body });
       const res = data.result;
@@ -2090,6 +2596,7 @@
         state.dirty = false;
         showDocContent(state.doc);
         updateDocHeader(); updateWordStatus(); setSaveState('saved');
+        revealAfterApply(kind, reply);
       } else if (state.doc && (res.filled || []).some(f => f.path === state.doc.path)) {
         try {
           const fresh = await api(`/api/books/${encodeURIComponent(state.book.name)}/file?path=${encodeURIComponent(state.doc.path)}`);
@@ -2136,7 +2643,7 @@
         </div>`, (root) => {
         root.querySelector('#rewriteConfirm').addEventListener('click', async () => {
           closeModal();
-          await performApply(reply, { kind: 'rewrite', target: rw.text });
+          await performApply(reply, { kind: 'rewrite', target: rw.text, anchor: rw.anchor });
         });
       });
       return;
@@ -2391,7 +2898,7 @@
       if (copyBtn) copyBtn.hidden = !output;
       if (acceptBtn) acceptBtn.hidden = !output;
       const saveCandBtn = $r('#runSaveCandBtn');
-      if (saveCandBtn) saveCandBtn.hidden = !(output && payload.path && ['continue', 'polish', 'rewrite'].includes(payload.kind));
+      if (saveCandBtn) saveCandBtn.hidden = !(output && payload.path && /^04-正文\//.test(payload.path) && ['continue', 'polish', 'rewrite'].includes(payload.kind));
       const errorBox = $r('#runError');
       if (errorBox) errorBox.hidden = true;
       if (outputScroll) outputScroll.scrollTop = 0;
@@ -2582,13 +3089,7 @@
       root.querySelector('#runAcceptBtn').addEventListener('click', () => {
         if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
         closeModal();
-        setTimeout(() => {
-          const ta = $('#aiReply');
-          if (ta) {
-            ta.focus();
-            try { ta.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
-          }
-        }, 80);
+        setTimeout(() => { openLift('aiReply'); }, 70);
       });
       root.querySelector('#runOpenConfigBtn').addEventListener('click', () => {
         const isApi = payload.engine === 'api';
@@ -2614,7 +3115,6 @@
 
   async function onRunLocalAI() {
     const kind = state.assistant.kind;
-    if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
     if (state.assistant.busy) return;
     const provider = currentAiProvider();
     if (!provider) {
@@ -2622,6 +3122,13 @@
       showAiConfig('api');
       return;
     }
+    const rwPayload = currentRewritePayload($('#extraNote').value, provider);
+    if (rwPayload) {
+      if (state.dirty) await saveNow();
+      showAiRunModal(rwPayload, provider);
+      return;
+    }
+    if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
     if (state.dirty) await saveNow();
     let segments = 1;
     if (kind === 'continue' && state.doc && state.doc.is_chapter) {
@@ -3452,7 +3959,7 @@
         const linesBefore = val.slice(0, pos).split('\n').length;
         const lh = parseFloat(getComputedStyle(ed).lineHeight) || 28;
         ed.scrollTop = Math.max(0, (linesBefore - 6) * lh);
-        updateSelectionBar();
+        showSelectionSlip();
         toast(`已定位到第 ${match.line} 行`);
         return;
       }
@@ -4101,7 +4608,7 @@
   }
 
   function showHelp() {
-    openModal(`<h2>三步就能开始写</h2>
+    openModal(`<h2>说明与反馈</h2>
       <ol class="help-steps">
         <li><b>选一本书</b>：回到书架点「新建一本书」，或者点开书架上已有的作品。</li>
         <li><b>在中间写字</b>：左边选要写的章节或档案，中间直接写。停笔两秒会自动保存，按 ⌘S（Windows 是 Ctrl+S）也能马上保存。左边的目录栏、右边的写作助手都能用右上角的小图标收起或展开；档案页空间够时左边会出现「本文目录」，点一下跳到对应小节。</li>
@@ -4121,7 +4628,7 @@
           <button type="button" class="btn btn-ghost btn-sm" id="feedbackBtn">问题反馈</button>
           <button type="button" class="btn btn-ghost btn-sm" id="shutdownBtn">退出写作台</button>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" data-close>知道了</button>
+<!--        <button type="button" class="btn btn-primary btn-sm" data-close>知道了</button>-->
       </div>`, (root) => {
       root.querySelector('#openLibraryBtn').addEventListener('click', () => {
         api('/api/reveal', { method: 'POST', body: {} }).catch(e => toast(e.message, { type: 'error' }));
@@ -4245,15 +4752,40 @@
 
     const ed = $('#editor');
     ed.addEventListener('input', () => {
+      hideSelectionSlip();
       state.dirty = true;
       setSaveState('dirty');
       updateWordStatus();
       autoGrow();
       scheduleSave();
     });
-    ['mouseup', 'keyup', 'touchend', 'select'].forEach((evt) => {
-      ed.addEventListener(evt, () => updateSelectionBar());
-    });
+    const slipEl = $('#selSlip');
+    slipState.el = slipEl;
+    if (slipEl) {
+      slipEl.addEventListener('mousedown', (e) => { if (!e.target.closest('input')) e.preventDefault(); });
+      slipEl.addEventListener('click', onSlipClick);
+    }
+    document.addEventListener('selectionchange', queueSlipUpdate);
+    const slipInput = $('#slipAskInput');
+    if (slipInput) {
+      slipInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          const t = slipInput.value.trim();
+          startSlipRewrite(t ? 'custom' : 'rewrite', t);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          hideSelectionSlip(true);
+        }
+      });
+    }
+    bindLiftUI();
+    const paperWrapEl = $('#paperWrap');
+    if (paperWrapEl) {
+      paperWrapEl.addEventListener('scroll', () => {
+        if (slipState.el && !slipState.el.hidden) hideSelectionSlip();
+      }, { passive: true });
+    }
 
     const rich = $('#richEditor');
     rich.addEventListener('input', (e) => {
@@ -4285,10 +4817,6 @@
     $('#aiReply').addEventListener('input', () => { state.lastRun = null; });
     $('#applyBtn').addEventListener('click', onApplyReply);
     $('#runAiBtn').addEventListener('click', onRunLocalAI);
-    $('#selectionBar').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-rewrite]');
-      if (btn) onRewriteAction(btn.dataset.rewrite);
-    });
     $('#rewriteCancel').addEventListener('click', clearRewrite);
     $('#taskLogBtn').addEventListener('click', showTaskLog);
     $('#snippetsBtn').addEventListener('click', showSnippets);
@@ -4319,7 +4847,7 @@
 
     window.addEventListener('resize', () => {
       clearTimeout(window.__mnResize);
-      window.__mnResize = setTimeout(() => { autoGrow(); applySidebarOpen(); }, 150);
+      window.__mnResize = setTimeout(() => { autoGrow(); applySidebarOpen(); hideSelectionSlip(); }, 150);
     });
     document.addEventListener('visibilitychange', () => { if (document.hidden && state.doc && state.dirty) saveNow(); });
     window.addEventListener('beforeunload', (e) => {

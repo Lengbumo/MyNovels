@@ -76,6 +76,7 @@ REWRITE_ACTIONS = {
     "compress": "压缩",
     "rewrite": "改写",
     "deai": "去 AI 腔",
+    "custom": "按要求修改",
 }
 
 
@@ -1066,6 +1067,19 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
                 current = c
                 break
 
+    # 局部改写（rewrite）既支持正文章节，也支持大纲 / 设定等档案文档
+    rewrite_doc = None
+    if kind == "rewrite" and current is None and path:
+        try:
+            rel_doc = "/".join(_rel_parts(path))
+            doc_file = _doc_path(book, rel_doc)
+        except UserError:
+            doc_file = None
+            rel_doc = ""
+        if doc_file is not None and doc_file.is_file():
+            label = dict(CORE_FILES).get(rel_doc, rel_doc)
+            rewrite_doc = {"path": rel_doc, "label": label}
+
     pending = pending_foreshadows(parse_foreshadows(ledger_raw))
     pending_text = "\n".join(
         f"- {r['id']}（{r['status']}，埋设于{r['planted'] or '?'}，计划{r['window'] or '?'}召回）：{r['content']}"
@@ -1112,13 +1126,16 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append("- 每条问题写清等级（P0/P1/P2/P3）、检查维度、原文证据、问题原因、修改建议与建议处理方式。")
         lines.append("- 没有证据的不要列为确定问题；不要输出完整修订稿。")
     elif kind == "rewrite":
-        if current is None:
-            raise UserError("改写只能用在正文章节上，请先在左侧选中一个章节")
+        if current is None and rewrite_doc is None:
+            raise UserError("改写要先选中一段文字，请在正文或档案里选中要改的片段")
         sel = (selection or "").strip()
         if not sel:
-            raise UserError("请先在正文里选中要改写的一段")
-        act_label = REWRITE_ACTIONS.get(action, "改写")
-        lines.append(f"请对下面的「选中的片段」做一次{act_label}，只输出改写后的片段，不要解释、不要加引号或小标题。")
+            raise UserError("请先选中要改写的一段")
+        if action == "custom":
+            lines.append("请按下面「作者本次的补充要求」对「选中的片段」做修改，只输出修改后的片段，不要解释、不要加引号或小标题。")
+        else:
+            act_label = REWRITE_ACTIONS.get(action, "改写")
+            lines.append(f"请对下面的「选中的片段」做一次{act_label}，只输出改写后的片段，不要解释、不要加引号或小标题。")
         lines.append("要求：")
         lines.append("- 保持原片段的人称、时态、事实、人物语气与上下文衔接，不改变剧情走向。")
         lines.append("- 不要重复上下文里已经出现的内容，改写稿要能直接替换原片段。")
@@ -1273,10 +1290,15 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append(cur_body.strip() or "（这一章还没有正文）")
         lines.append("")
     elif kind == "rewrite":
-        cur_raw = _read_book_doc(bdir, current["path"])
-        _, _, cur_body = _split_chapter_raw(cur_raw)
-        lines.append(f"===== 当前章节正文（第 {current['num']} 章 {current['title']}） =====")
-        lines.append(cur_body.strip() or "（这一章还没有正文）")
+        if current is not None:
+            cur_raw = _read_book_doc(bdir, current["path"])
+            _, _, cur_body = _split_chapter_raw(cur_raw)
+            lines.append(f"===== 当前章节正文（第 {current['num']} 章 {current['title']}） =====")
+        else:
+            cur_raw = _read_book_doc(bdir, rewrite_doc["path"])
+            _, cur_body = strip_frontmatter(cur_raw)
+            lines.append(f"===== 当前文档（{rewrite_doc['label']}） =====")
+        lines.append(cur_body.strip() or "（这里还没有正文）")
         lines.append("")
         lines.append("===== 选中的片段（只改写这一段） =====")
         lines.append(selection.strip())
@@ -1327,7 +1349,26 @@ def _strip_leading_heading(text):
     return t.strip()
 
 
-def apply_generation(book, kind, path, text, target=None):
+def _replace_anchor(body, needle, replacement, anchor):
+    """按前端传来的字符偏移精确替换；偏移失效或对不上原文时返回 None，交给调用方兜底。"""
+    if not isinstance(anchor, dict):
+        return None
+    try:
+        start = int(anchor.get("start"))
+        end = int(anchor.get("end"))
+    except (TypeError, ValueError):
+        return None
+    if start < 0 or end <= start or end > len(body):
+        return None
+    seg = body[start:end]
+    if seg.strip() != needle:
+        return None
+    lead = len(seg) - len(seg.lstrip())
+    trail = len(seg) - len(seg.rstrip())
+    return body[:start + lead] + replacement + body[end - trail:]
+
+
+def apply_generation(book, kind, path, text, target=None, anchor=None):
     if kind not in KINDS:
         raise UserError("不认识的写作任务")
     text = clean_ai_text(text)
@@ -1447,9 +1488,13 @@ def apply_generation(book, kind, path, text, target=None):
         needle = (target or "").strip()
         if not needle:
             raise UserError("找不到要替换的原文片段，请重新选中后再试")
-        if needle not in body:
-            raise UserError("正文里找不到刚才选中的那段了，可能已经改动过，请重新选中后再试")
-        new_body = body.replace(needle, text.strip(), 1)
+        new_body = _replace_anchor(body, needle, text.strip(), anchor)
+        if new_body is None:
+            if needle not in body:
+                raise UserError("正文里找不到刚才选中的那段了，可能已经改动过，请重新选中后再试")
+            if body.count(needle) > 1:
+                raise UserError("这段文字在正文里出现了多次，无法确定要改哪一处，请多选几句再试")
+            new_body = body.replace(needle, text.strip(), 1)
         new_raw = prefix + ((heading + "\n\n") if heading else "") + new_body.rstrip() + "\n"
     else:  # polish
         t = text.strip()
