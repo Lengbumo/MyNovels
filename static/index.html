@@ -147,6 +147,7 @@
       </div>
       <div class="quick-acts" role="group" aria-label="更多写作任务">
         <span class="quick-label">更多</span>
+        <button type="button" class="quick-btn" data-kind="section" title="改书稿档案里的某一节（大纲、人物、伏笔…），其它内容不动">改一节</button>
         <button type="button" class="quick-btn" data-kind="planning" title="根据当前想法和档案生成策划案，并填进总纲、人物关系、伏笔、时间线、分卷规划">策划案</button>
         <button type="button" class="quick-btn" data-kind="summary">章节摘要</button>
         <button type="button" class="quick-btn" data-kind="archive">档案变更候选</button>
@@ -158,12 +159,12 @@
       <div class="step">
         <span class="step-num">1</span>
         <div class="step-body">
-          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…；也可以直接写「把《总纲与世界观》的「世界观与底层规则」改得更残酷，其他不要动」"></textarea>
+          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…（可不填）"></textarea>
           <div class="sec-hint" id="secHint" hidden>
             <span class="sec-hint-text" id="secHintText"></span>
             <button type="button" class="link-btn" id="secHintPick">自己选范围…</button>
           </div>
-          <div class="snippet-row"><button type="button" class="link-btn snippet-btn" id="snippetsBtn">常用指令模板…</button><button type="button" class="link-btn snippet-btn" id="taskTplBtn" title="任务类型 + 固定提示词，一键套用">我的任务模板…</button><button type="button" class="link-btn snippet-btn" id="secPickBtn" title="挑一份档案里的小节，只改这一节，其它不动">改某一节…</button></div>
+          <div class="snippet-row"><button type="button" class="link-btn snippet-btn" id="snippetsBtn">常用指令模板…</button><button type="button" class="link-btn snippet-btn" id="taskTplBtn" title="任务类型 + 固定提示词，一键套用">我的任务模板…</button></div>
           <button type="button" class="btn btn-primary btn-block" id="copyPackBtn"><svg class="icon"><use href="#i-copy"/></svg>复制写作包</button>
           <p class="hint">去你常用的 AI 粘贴发送</p>
           <p class="pack-meta" id="packMeta"></p>

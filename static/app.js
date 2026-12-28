@@ -138,6 +138,7 @@
     rewrite: null,
     selection: null,
     sectionCache: new Map(),
+    sectionTarget: null,
     outlineHeadings: [],
     outlineTimer: null,
     assistant: {
@@ -157,6 +158,7 @@
 
   const ASSISTANT_COPY = {
     outline: { apply: '存进《当前进度》' },
+    section: { apply: '替换这一节' },
     continue: { apply: '追加到本章末尾' },
     polish: { apply: '替换本章正文' },
     review: { apply: '存进《当前进度》', confirm: { title: '把审稿意见存进《当前进度》？', text: '审稿意见不会改动正文，只会作为「AI 审稿意见」附在《当前进度》末尾，方便你对照修改。', ok: '存进《当前进度》' } },
@@ -167,7 +169,7 @@
     planning: { apply: '写进书稿档案', confirm: { title: '用这份策划案生成书稿档案？', text: '会把策划案写进《总纲与世界观》的「AI 策划案」，并把里面的人物关系、伏笔账本、故事时间线、分卷规划四张表分别填进《人物状态卡》《伏笔与时间线》《卷章规划》。对应表格原有的行会被替换，修改前会自动留历史快照。如果 AI 没有按表头输出这四张表，只会写进《总纲与世界观》。', ok: '写进书稿档案' } },
   };
   const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔', custom: '按要求改' };
-  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向' };
+  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向', section: '改一节' };
 
   // ------------------------------------------------------------------
   // 书架
@@ -1389,7 +1391,7 @@
   }
 
   function userCanUse(kind) {
-    if (kind === 'outline' || kind === 'resume' || kind === 'volume' || kind === 'planning' || kind === 'inspiration') return true;
+    if (kind === 'outline' || kind === 'resume' || kind === 'volume' || kind === 'planning' || kind === 'inspiration' || kind === 'section') return true;
     return !!(state.doc && state.doc.is_chapter);
   }
 
@@ -1488,6 +1490,9 @@
     updateLocalAiHint();
   }
 
+  const NOTE_PLACEHOLDER_DEFAULT = '点一下展开写：比如节奏再快一点…（可不填）';
+  const NOTE_PLACEHOLDER_SECTION = '说说这一节要怎么改，例如：写得更残酷，补一条不能违背的规则';
+
   function setAsstKind(kind) {
     if (!ASSISTANT_COPY[kind]) return;
     state.assistant.kind = kind;
@@ -1497,6 +1502,9 @@
     refreshApplyBtnLabel();
     updateRewriteNotice();
     updateAssistantState();
+    const noteEl = $('#extraNote');
+    if (noteEl) noteEl.placeholder = kind === 'section' ? NOTE_PLACEHOLDER_SECTION : NOTE_PLACEHOLDER_DEFAULT;
+    refreshSectionHint();
   }
 
   function applyAssistantOpen() {
@@ -1904,9 +1912,9 @@
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>正在整理写作包…';
     try {
-      if (!rewritePending()) {
-        const picked = await prepareSectionFromNote();
-        if (picked === 'picked' || picked === 'failed') return;
+      if (!rewritePending() && state.assistant.kind === 'section') {
+        const ready = await ensureSectionTargetReady();
+        if (!ready) return;
       }
       const rwPayload = currentRewritePayload($('#extraNote').value, null);
       let data;
@@ -2314,46 +2322,53 @@
 
   const noteState = { timer: 0, seq: 0, hits: [] };
 
-  /** 交代框里如果写了某个小节的名字，就在框下面提示「将改哪一节」。 */
-  async function refreshNoteHint() {
+  /** 交代框下面那一行提示：
+   *  - 「改一节」任务：显示 / 选择要改的小节；
+   *  - 其它任务：如果交代里出现了某个小节名，只提示「可改用改一节」，不抢当前任务。 */
+  async function refreshSectionHint() {
     const note = $('#extraNote');
     const hint = $('#secHint');
     const txt = $('#secHintText');
-    if (!note || !hint || !txt) return;
+    const pick = $('#secHintPick');
+    if (!note || !hint || !txt || !pick) return;
+    if (rewritePending()) { hint.hidden = true; return; }
+    if (state.assistant.kind === 'section') {
+      noteState.hits = [];
+      hint.hidden = false;
+      hint.classList.remove('is-multi');
+      const t = state.sectionTarget;
+      if (t) { txt.textContent = `将改：《${t.label}》› ${t.title}`; pick.textContent = '换一节…'; }
+      else { txt.textContent = '还没选要改哪一节'; pick.textContent = '选一节…'; }
+      return;
+    }
     const text = note.value.trim();
-    if (!text || rewritePending()) { hint.hidden = true; noteState.hits = []; return; }
+    if (!text) { hint.hidden = true; noteState.hits = []; return; }
     const seq = ++noteState.seq;
     let hits = [];
     try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
-    if (seq !== noteState.seq) return;
+    if (seq !== noteState.seq || state.assistant.kind === 'section' || rewritePending()) return;
     noteState.hits = hits;
     if (!hits.length) { hint.hidden = true; return; }
     hint.hidden = false;
     hint.classList.toggle('is-multi', hits.length > 1);
-    if (hits.length === 1) {
-      const h = hits[0];
-      txt.textContent = `将改：《${h.label}》› ${h.title}（${fmt(countWordsClient(h.text))} 字）`;
-      const pick = $('#secHintPick');
-      if (pick) pick.textContent = '换一节…';
-    } else {
-      const names = hits.slice(0, 2).map((h) => `《${h.label}》${h.title}`).join('、');
-      txt.textContent = `匹配到 ${hits.length} 节（${names}…）`;
-      const pick = $('#secHintPick');
-      if (pick) pick.textContent = '选一节…';
-    }
+    if (hits.length === 1) txt.textContent = `识别到：《${hits[0].label}》› ${hits[0].title}`;
+    else txt.textContent = `匹配到 ${hits.length} 节`;
+    pick.textContent = '改用「改一节」';
   }
 
-  /** 交代框里的一句话如果指向某一节：准备定点改写的上下文（只改这一节）。 */
-  async function prepareSectionFromNote() {
+  /** 「改一节」要开跑前：确保有一个明确的小节（已选的 / 从交代里认出来的 / 让用户挑）。 */
+  async function ensureSectionTargetReady() {
     const note = $('#extraNote');
     const text = note ? note.value.trim() : '';
-    if (!text) return 'none';
-    let hits = [];
-    try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
-    if (!hits.length) return 'none';
-    if (hits.length > 1) { openSectionPicker({ text, hits }); return 'picked'; }
-    const ok = await prepareSectionRewrite(hits[0]);
-    return ok ? 'section' : 'failed';
+    let target = state.sectionTarget;
+    if (!target) {
+      let hits = [];
+      try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
+      if (hits.length === 1) { target = hits[0]; state.sectionTarget = target; }
+      else { openSectionPicker({ text, hits }); return false; }
+    }
+    const ok = await prepareSectionRewrite(target);
+    return !!ok;
   }
 
   function openSectionPicker(prefill = {}) {
@@ -2419,10 +2434,12 @@
       fresh = secs.find((x) => x.title === hit.title && x.level === hit.level) || null;
     } catch (e) { fresh = null; }
     if (!fresh || !fresh.text) { toast('这一节现在是空的，先手写一点内容再让 AI 改', { type: 'error' }); return null; }
+    const label = fresh.label || docLabelOf(hit.path);
+    state.sectionTarget = { path: fresh.path, label, title: fresh.title, level: fresh.level };
     state.rewrite = {
       path: hit.path, text: fresh.text, action: 'custom', kind: 'section',
       anchor: { start: fresh.start, end: fresh.end },
-      section: { title: fresh.title, label: fresh.label || docLabelOf(hit.path) },
+      section: { title: fresh.title, label },
     };
     updateRewriteNotice();
     const hint = $('#secHint');
@@ -3067,6 +3084,7 @@
       if (kind === 'rewrite') { state.rewrite = null; updateRewriteNotice(); }
       state.lastRun = null;
       updateAssistantState();
+      refreshSectionHint();
 
       const filledCount = (res.filled || []).length;
       const msg = kind === 'planning' ? (filledCount ? `策划案已写进《总纲与世界观》，并填好 ${filledCount} 处书稿档案表格` : '策划案已写进《总纲与世界观》；没找到人物关系/伏笔/时间线/分卷表格，其他档案没动')
@@ -3111,6 +3129,10 @@
       return;
     }
     const kind = state.assistant.kind;
+    if (kind === 'section') {
+      toast('先在交代里写要求，选好要改的小节，再点「复制写作包」或「让 AI 直接写」', { type: 'error' });
+      return;
+    }
     if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
     if (kind === 'polish' || kind === 'continue') { await showDiffPreview(kind, reply); return; }
     const confirmInfo = (ASSISTANT_COPY[kind] && ASSISTANT_COPY[kind].confirm) || null;
@@ -3605,9 +3627,9 @@
       showAiConfig('api');
       return;
     }
-    if (!rewritePending()) {
-      const picked = await prepareSectionFromNote();
-      if (picked === 'picked' || picked === 'failed') return;
+    if (!rewritePending() && kind === 'section') {
+      const ready = await ensureSectionTargetReady();
+      if (!ready) return;
     }
     const rwPayload = currentRewritePayload($('#extraNote').value, provider);
     if (rwPayload) {
@@ -5310,18 +5332,22 @@
     if (extraNoteEl) {
       extraNoteEl.addEventListener('input', () => {
         clearTimeout(noteState.timer);
-        noteState.timer = setTimeout(refreshNoteHint, 260);
+        noteState.timer = setTimeout(refreshSectionHint, 260);
       });
     }
     const secHintPick = $('#secHintPick');
     if (secHintPick) secHintPick.addEventListener('click', () => {
       const noteEl = $('#extraNote');
-      openSectionPicker({ text: noteEl ? noteEl.value.trim() : '', hits: noteState.hits.slice() });
-    });
-    const secPickBtn = $('#secPickBtn');
-    if (secPickBtn) secPickBtn.addEventListener('click', () => {
-      const noteEl = $('#extraNote');
-      openSectionPicker({ text: noteEl ? noteEl.value.trim() : '' });
+      const text = noteEl ? noteEl.value.trim() : '';
+      if (state.assistant.kind === 'section') {
+        openSectionPicker({ text, hits: state.sectionTarget ? [state.sectionTarget] : [] });
+        return;
+      }
+      const hits = noteState.hits || [];
+      setAsstKind('section');
+      if (hits.length === 1) state.sectionTarget = hits[0];
+      if (hits.length > 1) openSectionPicker({ text, hits });
+      refreshSectionHint();
     });
     $('#taskLogBtn').addEventListener('click', showTaskLog);
     $('#snippetsBtn').addEventListener('click', showSnippets);
