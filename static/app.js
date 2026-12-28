@@ -1936,7 +1936,7 @@
   }
 
   // ---------- 选区浮条（朱批小笺）与选区改写 ----------
-  const slipState = { el: null, info: null, raf: 0 };
+  const slipState = { el: null, info: null, raf: 0, suppressUntil: 0 };
   let _measureMirror = null;
 
   function hideSelectionSlip(reset = false) {
@@ -2065,6 +2065,7 @@
   function showSelectionSlip() {
     if (!state.doc) return;
     if (state.assistant.busy) return;
+    if (Date.now() < slipState.suppressUntil) return;   // 刚替换完：先让高亮安静一会儿，别立刻盖浮条
     if (document.querySelector('dialog[open]')) return;
     const info = readSelectionSnapshot();
     if (!info) { state.selection = null; hideSelectionSlip(true); return; }
@@ -2529,25 +2530,64 @@
     state.lastRun = null;
     updateRewriteNotice();
     updateAssistantState();
+    slipState.suppressUntil = Date.now() + 2600;
     revealRichSelection();
     toast('选中的片段已经替换好啦', { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 });
     return true;
+  }
+
+  function scrollToRectInWrap(wrap, rect) {
+    if (!wrap || !rect) return;
+    const wr = wrap.getBoundingClientRect();
+    const top = wrap.scrollTop + rect.top - wr.top - wr.height * 0.35;
+    try { wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' }); } catch (e) { wrap.scrollTop = Math.max(0, top); }
+  }
+
+  /** 把屏幕坐标换算成「相对稿纸」的坐标：与滚动位置无关，滚动后也不会偏。 */
+  function paperRelativeBox(rect) {
+    if (!rect) return null;
+    const paper = $('#paper');
+    if (!paper) return null;
+    const pr = paper.getBoundingClientRect();
+    return { left: rect.left - pr.left, top: rect.top - pr.top, width: rect.width, height: rect.height };
+  }
+
+  /** 在稿纸上给改动的文字盖一块会消失的高亮，让作者一眼看见改了哪。 */
+  function flashChangeBox(box) {
+    if (!box) return;
+    const paper = $('#paper');
+    if (!paper) return;
+    const el = document.createElement('div');
+    el.className = 'change-flash';
+    el.style.left = Math.round(box.left - 3) + 'px';
+    el.style.top = Math.round(box.top - 3) + 'px';
+    el.style.width = Math.round(Math.max(box.width + 6, 10)) + 'px';
+    el.style.height = Math.round(Math.max(box.height + 6, 10)) + 'px';
+    paper.appendChild(el);
+    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 520); }, 1900);
   }
 
   function revealRichSelection() {
     const wrap = $('#paperWrap');
     const sel = window.getSelection();
     if (!wrap || !sel || !sel.rangeCount) return;
+    const node = sel.anchorNode;
     let rect = null;
-    try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch (e) {}
-    if (!rect) return;
-    const wr = wrap.getBoundingClientRect();
-    if (rect.top < wr.top + 80 || rect.bottom > wr.bottom - 60) {
-      wrap.scrollTo({ top: Math.max(0, wrap.scrollTop + rect.top - wr.top - wr.height * 0.35), behavior: 'smooth' });
+    if (node) {
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      const block = el ? el.closest('p, li, h1, h2, h3, td, th, blockquote') : null;
+      if (block) rect = block.getBoundingClientRect();
     }
+    if (!rect || !rect.height) {
+      try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch (e) { rect = null; }
+    }
+    if (!rect) return;
+    const box = paperRelativeBox(rect);
+    scrollToRectInWrap(wrap, rect);
+    flashChangeBox(box);
   }
 
-  /** 应用成功后把视口带到改动处：选中改动文本 1.6 秒再收起。 */
+  /** 应用成功后把视口带到改动处：高亮改动的文字并选中它，2.6 秒后再收起。 */
   function revealAfterApply(kind, reply) {
     if (!state.doc || !state.doc.is_chapter) return;
     const ed = $('#editor');
@@ -2556,30 +2596,54 @@
     const val = ed.value || '';
     const needle = String(reply || '').trim();
     if (!needle) return;
-    let pos = val.indexOf(needle);
-    let len = needle.length;
-    if (kind === 'continue' && pos < 0) { pos = Math.max(0, val.length - needle.length); }
-    if (pos < 0) return;
-    const rect = selectionRectInTextarea(ed, pos, pos + Math.max(1, Math.min(len, 1)));
-    if (rect) {
-      const wr = wrap.getBoundingClientRect();
-      const top = wrap.scrollTop + rect.top - wr.top - wr.height * 0.35;
-      try { wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' }); } catch (e) { wrap.scrollTop = Math.max(0, top); }
+    const pos = val.indexOf(needle);
+    if (pos < 0) {
+      if (kind === 'continue') {
+        try { wrap.scrollTo({ top: wrap.scrollHeight, behavior: 'smooth' }); } catch (e) { wrap.scrollTop = wrap.scrollHeight; }
+      }
+      return;
     }
-    try { ed.focus(); ed.setSelectionRange(pos, pos + len); } catch (e) {}
+    const len = needle.length;
+    slipState.suppressUntil = Date.now() + 2600;
+    try { ed.focus({ preventScroll: true }); ed.setSelectionRange(pos, pos + len); } catch (e) {}
+    const rect = selectionRectInTextarea(ed, pos, pos + len);
+    const box = paperRelativeBox(rect);
+    scrollToRectInWrap(wrap, rect);
+    flashChangeBox(box);
     setTimeout(() => {
       if (state.doc && state.doc.is_chapter && ed.value === val) {
         try { ed.setSelectionRange(pos + len, pos + len); } catch (e) {}
       }
-    }, 1600);
+    }, 2600);
+  }
+
+  /** 关闭弹窗后浏览器会把焦点还给弹窗前的元素；这里再把焦点和选区落回刚替换的那段文字上。 */
+  function refocusAfterRewrite(reply) {
+    if (!state.doc) return;
+    if (state.doc.is_chapter) {
+      const ed = $('#editor');
+      const needle = String(reply || '').trim();
+      if (!ed || !needle) return;
+      const pos = (ed.value || '').indexOf(needle);
+      if (pos < 0) return;
+      slipState.suppressUntil = Math.max(slipState.suppressUntil, Date.now() + 2500);
+      try { ed.focus({ preventScroll: true }); ed.setSelectionRange(pos, pos + needle.length); } catch (e) {}
+      setTimeout(() => {
+        if (state.doc && state.doc.is_chapter) {
+          try { ed.setSelectionRange(ed.selectionEnd, ed.selectionEnd); } catch (e) {}
+        }
+      }, 2500);
+      return;
+    }
+    const rich = $('#richEditor');
+    if (rich) { try { rich.focus({ preventScroll: true }); } catch (e) {} }
   }
 
   async function performApply(reply, opts = {}) {
     const kind = opts.kind || state.assistant.kind;
     const target = opts.target || null;
     if (kind === 'rewrite' && state.rewrite && state.rewrite.kind === 'rich' && state.doc && state.rewrite.path === state.doc.path) {
-      await applyRichRewrite(reply);
-      return;
+      return await applyRichRewrite(reply);
     }
     try {
       const body = { kind, path: state.doc ? state.doc.path : null, text: reply };
@@ -2625,8 +2689,10 @@
         : kind === 'rewrite' ? '选中的片段已经替换好啦'
         : '润色稿已替换正文，原稿备份好了';
       toast(msg, res.prev_text ? { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 } : {});
+      return true;
     } catch (e) {
       toast(e.message, { type: 'error' });
+      return false;
     }
   }
 
@@ -2723,6 +2789,7 @@
         <section class="run-pane run-output" aria-label="成稿">
           <div class="run-pane-head"><span class="run-pane-title">成稿</span><span class="run-pane-note" id="runCharCount">0 字</span></div>
           <div class="run-scroll run-output-scroll" id="runOutputScroll" tabindex="0">
+            ${payload.kind === 'rewrite' && payload.selection ? `<div class="run-orig" id="runOrig"><span class="run-orig-tag">原文 · ${fmt(payload.selection.length)} 字</span><p class="run-orig-text">${esc(payload.selection)}</p></div>` : ''}
             <p class="run-empty" id="runOutputEmpty">稿子会在这里逐段出现…</p>
             <div class="run-output-text markdown is-streaming" id="runOutputText" hidden></div>
           </div>
@@ -2886,7 +2953,9 @@
       const title = $r('#runTitle');
       if (title) title.textContent = copy.done;
       const sub = $r('#runSub');
-      if (sub) sub.textContent = '已经放进下面的回复框。你可以先关掉这里，确认满意后再点「用上」。';
+      if (sub) sub.textContent = payload.kind === 'rewrite'
+        ? '满意就点「替换选中的这段」直接写回原文；替换前会自动留备份，替换后可以撤销。'
+        : '已经放进下面的回复框。你可以先关掉这里，确认满意后再点「用上」。';
       setRunState('done', '写好了');
       setProgress('done');
       const stopBtn = $r('#runStopBtn');
@@ -2896,7 +2965,10 @@
       if (stopBtn) stopBtn.hidden = true;
       if (retryBtn) retryBtn.hidden = false;
       if (copyBtn) copyBtn.hidden = !output;
-      if (acceptBtn) acceptBtn.hidden = !output;
+      if (acceptBtn) {
+        acceptBtn.hidden = !output;
+        if (payload.kind === 'rewrite') acceptBtn.textContent = '替换选中的这段';
+      }
       const saveCandBtn = $r('#runSaveCandBtn');
       if (saveCandBtn) saveCandBtn.hidden = !(output && payload.path && /^04-正文\//.test(payload.path) && ['continue', 'polish', 'rewrite'].includes(payload.kind));
       const errorBox = $r('#runError');
@@ -3086,7 +3158,26 @@
           toast('已存进候选稿夹，可以在章节右上角「候选稿」里对比');
         } catch (e) { toast(e.message, { type: 'error' }); }
       });
-      root.querySelector('#runAcceptBtn').addEventListener('click', () => {
+      root.querySelector('#runAcceptBtn').addEventListener('click', async () => {
+        if (payload.kind === 'rewrite') {
+          if (!output) return;
+          const btn = root.querySelector('#runAcceptBtn');
+          if (btn) { btn.disabled = true; btn.textContent = '正在替换…'; }
+          if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
+          const rw = state.rewrite;
+          const ok = await performApply(output, {
+            kind: 'rewrite',
+            target: (rw && rw.text) || payload.selection || '',
+            anchor: (rw && rw.anchor) || null,
+          });
+          if (ok) {
+            closeModal();
+            setTimeout(() => refocusAfterRewrite(output), 30);
+            return;
+          }
+          if (btn) { btn.disabled = false; btn.textContent = '替换选中的这段'; }
+          return;
+        }
         if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
         closeModal();
         setTimeout(() => { openLift('aiReply'); }, 70);
