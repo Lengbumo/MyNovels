@@ -1133,6 +1133,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
             raise UserError("请先选中要改写的一段")
         if action == "custom":
             lines.append("请按下面「作者本次的补充要求」对「选中的片段」做修改，只输出修改后的片段，不要解释、不要加引号或小标题。")
+            lines.append("程序只会把你要的这段写回原文，其它内容不会动：只改给出的「选中的片段」，不要输出小节标题（## …），不要输出其它小节或其它段落。")
         else:
             act_label = REWRITE_ACTIONS.get(action, "改写")
             lines.append(f"请对下面的「选中的片段」做一次{act_label}，只输出改写后的片段，不要解释、不要加引号或小标题。")
@@ -1368,6 +1369,30 @@ def _replace_anchor(body, needle, replacement, anchor):
     return body[:start + lead] + replacement + body[end - trail:]
 
 
+def _apply_doc_rewrite(book, rel_norm, text, target, anchor):
+    """改写档案文档（总纲 / 人物卡 / 伏笔…）里的一段：按 anchor 精确替换，只改这一段。"""
+    doc_path = _doc_path(book, rel_norm)
+    if not doc_path.is_file():
+        raise NotFound("找不到这个文档")
+    raw = doc_path.read_text(encoding="utf-8-sig", errors="replace")
+    prefix, body = strip_frontmatter(raw)
+    needle = (target or "").strip()
+    if not needle:
+        raise UserError("找不到要替换的原文片段，请重新选中后再试")
+    new_body = _replace_anchor(body, needle, text.strip(), anchor)
+    if new_body is None:
+        if needle not in body:
+            raise UserError("文档里找不到刚才选中的那段了，可能已经改动过，请重新选中后再试")
+        if body.count(needle) > 1:
+            raise UserError("这段文字在文档里出现了多次，无法确定要改哪一处，请多选几句再试")
+        new_body = body.replace(needle, text.strip(), 1)
+    new_raw = prefix + new_body.rstrip() + "\n"
+    payload = write_doc(book, rel_norm, new_raw, None)
+    payload["prev_text"] = raw
+    payload["applied"] = "rewrite"
+    return payload
+
+
 def apply_generation(book, kind, path, text, target=None, anchor=None):
     if kind not in KINDS:
         raise UserError("不认识的写作任务")
@@ -1436,6 +1461,9 @@ def apply_generation(book, kind, path, text, target=None, anchor=None):
         return write_doc(book, "03-当前进度.md", new_raw, None) | {"prev_text": raw, "applied": "resume"}
 
     rel_norm = "/".join(_rel_parts(path or ""))
+    if kind == "rewrite" and not rel_norm.startswith(CHAPTER_DIR + "/"):
+        # 档案 / 大纲里的小节改写：只换 anchor 指到的那一段，其余内容由程序保证原样不动
+        return _apply_doc_rewrite(book, rel_norm, text, target, anchor)
     if not rel_norm.startswith(CHAPTER_DIR + "/"):
         raise UserError("这个动作只能用在正文章节上，请先在左侧选中一个章节")
     chapters = _list_chapters(bdir)

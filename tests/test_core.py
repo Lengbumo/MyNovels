@@ -451,6 +451,26 @@ class RewriteAndReviewTests(CoreTestBase):
         with self.assertRaises(core.UserError):
             core.apply_generation("测试之书", "rewrite", self.ch["path"], "x", target="重复的句子。")
 
+    def test_rewrite_apply_on_archive_doc_with_anchor(self):
+        raw = core._read_book_doc(core._book_dir("测试之书"), "00-总纲与世界观.md")
+        _, body = core.strip_frontmatter(raw)
+        head = "## 世界观与底层规则"
+        hi = body.index(head)
+        start = body.index("\n", hi) + 1
+        end = body.index("\n## ", start)
+        seg = body[start:end]
+        anchor = {"start": start, "end": end}
+        res = core.apply_generation(
+            "测试之书", "rewrite", "00-总纲与世界观.md", "改写后的世界观规则。",
+            target=seg.strip(), anchor=anchor,
+        )
+        self.assertEqual(res["path"], "00-总纲与世界观.md")
+        self.assertIn("改写后的世界观规则。", res["body"])
+        # 其它小节原样保留
+        self.assertIn("## 文风与避雷", res["body"])
+        self.assertIn("## 基本信息", res["body"])
+        self.assertNotIn(seg.strip()[:20], res["body"])
+
     def test_rewrite_pack_allows_archive_doc_and_custom_action(self):
         pack = core.build_writing_pack(
             "测试之书", "rewrite", path="00-总纲与世界观.md",
