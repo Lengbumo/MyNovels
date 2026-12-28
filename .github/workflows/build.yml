@@ -121,14 +121,13 @@ jobs:
               gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "墨案 $TAG" --generate-notes
             fi
           fi
-          # 删掉 Release 里不属于本次产物的旧 zip 资产（避免残留旧命名的包）
-          for name in $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'); do
-            case "$name" in
-              *.zip)
-                if [ ! -f "release/$name" ]; then
-                  gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
-                fi
-                ;;
-            esac
+          # 删掉 Release 里不属于本次产物的旧 zip 资产（按 asset id 删，避免旧文件名以 - 开头被当成参数）
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | select(.name | endswith(".zip")) | "\(.name) \(.id)"' |
+          while read -r name id; do
+            if [ ! -f "release/$name" ]; then
+              echo "删除旧附件: $name"
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id" >/dev/null || true
+            fi
           done
           gh release upload "$TAG" release/*.zip --repo "$GITHUB_REPOSITORY" --clobber
