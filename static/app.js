@@ -2505,6 +2505,126 @@
     }, { className: 'modal-card-diff' });
   }
 
+  /** 向上找最近的文字块（段落 / 列表项 / 标题 / 引用 / 表格单元格）。 */
+  function closestTextBlock(node) {
+    const rich = $('#richEditor');
+    let el = node && (node.nodeType === 1 ? node : node.parentElement);
+    while (el && el !== rich) {
+      if (/^(P|LI|H1|H2|H3|H4|BLOCKQUOTE|TD|TH|PRE)$/.test(el.tagName)) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function inlineMarkdownFragment(text) {
+    const frag = document.createDocumentFragment();
+    const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    lines.forEach((line, idx) => {
+      if (idx) frag.appendChild(document.createElement('br'));
+      const re = /\*\*(.+?)\*\*|`([^`]+)`/g;
+      let last = 0, m;
+      while ((m = re.exec(line))) {
+        if (m.index > last) frag.appendChild(document.createTextNode(line.slice(last, m.index)));
+        if (m[1] != null) { const el = document.createElement('strong'); el.textContent = m[1]; frag.appendChild(el); }
+        else { const el = document.createElement('code'); el.textContent = m[2]; frag.appendChild(el); }
+        last = re.lastIndex;
+      }
+      if (last < line.length) frag.appendChild(document.createTextNode(line.slice(last)));
+    });
+    return frag;
+  }
+
+  function selectNodesRange(first, last) {
+    const sel = window.getSelection();
+    if (!sel || !first) return;
+    const r = document.createRange();
+    r.setStartBefore(first);
+    r.setEndAfter(last || first);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  /** 在档案编辑器里就地替换选中的片段。
+   *  同一块内选字：原地换文字，保留块结构；
+   *  跨块（比如一整条「当前动态」连带子列表）：换掉整个块，直接用 DOM 替换，
+   *  不再依赖 execCommand insertHTML（它会把嵌套列表搅坏，序列化时整段丢失）。 */
+  function replaceRichSelection(rw, reply) {
+    const rich = $('#richEditor');
+    const range = rw.range;
+    if (!rich || !range) return false;
+    const text = String(reply || '').trim();
+    const sb = closestTextBlock(range.startContainer);
+    const eb = closestTextBlock(range.endContainer);
+
+    // 1) 同一块内
+    if (sb && eb && sb === eb) {
+      range.deleteContents();
+      const frag = inlineMarkdownFragment(text);
+      const nodes = Array.from(frag.childNodes);
+      if (!nodes.length) return false;
+      range.insertNode(frag);
+      selectNodesRange(nodes[0], nodes[nodes.length - 1]);
+      return true;
+    }
+
+    // 2) 跨块：找能整个盖住选区的最小块（li / ul / 段落…）
+    let unit = null;
+    if (sb && eb) {
+      if (sb.contains(eb)) unit = sb;
+      else if (eb.contains(sb)) unit = eb;
+      else {
+        let cur = sb.parentElement;
+        while (cur && cur !== rich && !cur.contains(eb)) cur = cur.parentElement;
+        if (cur && cur !== rich) unit = cur;
+      }
+    }
+
+    const holder = document.createElement('div');
+    holder.innerHTML = renderMarkdown(text);
+
+    if (unit) {
+      if (unit.tagName === 'LI' || unit.tagName === 'TD' || unit.tagName === 'TH') {
+        unit.innerHTML = holder.innerHTML || '<br>';
+        const sel = window.getSelection();
+        if (sel) {
+          const r = document.createRange();
+          r.selectNodeContents(unit);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+        return true;
+      }
+      const nodes = Array.from(holder.childNodes);
+      if (!nodes.length || !unit.parentNode) return false;
+      const frag = document.createDocumentFragment();
+      nodes.forEach((n) => frag.appendChild(n));
+      unit.parentNode.replaceChild(frag, unit);
+      selectNodesRange(nodes[0], nodes[nodes.length - 1]);
+      return true;
+    }
+
+    // 3) 连最小块都找不到：按顶层块替换（选区跨了多个顶层块）
+    const topOf = (node) => {
+      let el = node && (node.nodeType === 1 ? node : node.parentElement);
+      while (el && el.parentElement !== rich) el = el.parentElement;
+      return el || null;
+    };
+    const first = topOf(range.startContainer);
+    const last = topOf(range.endContainer);
+    const nodes = Array.from(holder.childNodes);
+    if (!first || !last || !nodes.length) return false;
+    const toRemove = [];
+    let cur = first;
+    while (cur) { toRemove.push(cur); if (cur === last) break; cur = cur.nextElementSibling; }
+    if (!toRemove.length || toRemove[toRemove.length - 1] !== last) return false;
+    const frag = document.createDocumentFragment();
+    nodes.forEach((n) => frag.appendChild(n));
+    rich.insertBefore(frag, last.nextSibling);
+    toRemove.forEach((n) => n.remove());
+    selectNodesRange(nodes[0], nodes[nodes.length - 1]);
+    return true;
+  }
+
   /** 档案（richEditor）就地改写：用保存的 Range 替换，不走后端 apply。 */
   async function applyRichRewrite(reply) {
     const rw = state.rewrite;
@@ -2515,12 +2635,16 @@
       return false;
     }
     const prevRaw = state.doc ? state.doc.text : '';
-    const sel = window.getSelection();
-    if (!sel) return false;
-    sel.removeAllRanges();
-    sel.addRange(rw.range);
-    insertRichText(reply);
-    normalizeRichBlocks(rich);
+    const beforeMd = composeRaw();
+    try { rich.focus({ preventScroll: true }); } catch (e) {}
+    if (!replaceRichSelection(rw, reply)) {
+      toast('这次没有写进去，请重新选中再试', { type: 'error' });
+      return false;
+    }
+    if (composeRaw() === beforeMd) {
+      toast('内容没有变化，再试一次吧', { type: 'error' });
+      return false;
+    }
     richInput();
     const saved = await saveNow(true);
     if (!saved) return false;
@@ -3161,21 +3285,17 @@
       root.querySelector('#runAcceptBtn').addEventListener('click', async () => {
         if (payload.kind === 'rewrite') {
           if (!output) return;
-          const btn = root.querySelector('#runAcceptBtn');
-          if (btn) { btn.disabled = true; btn.textContent = '正在替换…'; }
           if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
           const rw = state.rewrite;
+          // 必须先关掉模态框再改 DOM：<dialog> 打开期间页面是 inert 的，execCommand 会静默失效
+          closeModal();
+          await new Promise((r) => setTimeout(r, 0));
           const ok = await performApply(output, {
             kind: 'rewrite',
             target: (rw && rw.text) || payload.selection || '',
             anchor: (rw && rw.anchor) || null,
           });
-          if (ok) {
-            closeModal();
-            setTimeout(() => refocusAfterRewrite(output), 30);
-            return;
-          }
-          if (btn) { btn.disabled = false; btn.textContent = '替换选中的这段'; }
+          if (ok) setTimeout(() => refocusAfterRewrite(output), 30);
           return;
         }
         if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
