@@ -1,8 +1,12 @@
 name: build-desktop
 
-# 每次 push（任何分支 / tag）都自动打包；手动也能触发。
-# 推 v* 标签时，还会把 Windows / macOS 的 zip 挂到 GitHub Release 上，供应用内「检查更新」拉取。
-on: [push, workflow_dispatch]
+# 只在 main 分支 push、推 v* 标签，或手动 Run workflow 时打包。
+# dev 等开发分支 push 不触发；发版流程：dev 开发 → 合并 main → push main 自动打包 → 打 v* 标签 → 发 Release。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
 
 concurrency:
   group: build-desktop-${{ github.ref }}
@@ -25,10 +29,13 @@ jobs:
             zip_name: 墨案-macos.zip
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Check version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python packaging/check_version.py
       - name: Install build deps
         run: |
           python -m pip install --upgrade pip
@@ -56,7 +63,7 @@ jobs:
           cd dist
           zip -qry "${{ matrix.zip_name }}" 墨案.app
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.zip_name }}
@@ -71,12 +78,12 @@ jobs:
       contents: write
     steps:
       - name: Download Windows zip
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: mokean-windows
           path: release
       - name: Download macOS zip
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: mokean-macos
           path: release
