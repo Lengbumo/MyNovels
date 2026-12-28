@@ -79,7 +79,7 @@ class AdapterTests(unittest.TestCase):
 
     def test_run_process_collects_stdout_stderr_and_stdin(self):
         code = "import sys; data=sys.stdin.read(); print('out:'+data); print('err', file=sys.stderr)"
-        rc, out, err = engines._run_process([sys.executable, "-c", code], "/tmp", 5, stdin_text="喂进去")
+        rc, out, err = engines._run_process([sys.executable, "-c", code], tempfile.gettempdir(), 5, stdin_text="喂进去")
         self.assertEqual(rc, 0)
         self.assertIn("out:喂进去", out)
         self.assertIn("err", err)
