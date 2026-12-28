@@ -1596,6 +1596,16 @@
       return `<button type="button" class="config-tab ${tab === id ? 'on' : ''}" role="tab" aria-selected="${tab === id}" data-ai-tab="${id}"><b>${title}</b><span>${sub}</span></button>`;
     }
 
+    function errorFeedbackHtml() {
+      return `<div class="config-feedback error" id="apiFeedback" role="status">
+          <p class="config-feedback-text">${esc(feedback.text)}</p>
+          <div class="config-feedback-actions">
+            <button type="button" class="link-btn" data-copy-error>复制错误</button>
+            <button type="button" class="link-btn" data-report-error>反馈这个问题</button>
+          </div>
+        </div>`;
+    }
+
     function cliBody() {
       const engines = state.ai.engines || [];
       const activeCli = aiProviders().some(p => p.id === state.aiEngine && p.kind === 'cli') ? state.aiEngine : null;
@@ -1621,7 +1631,7 @@
           <button type="button" class="btn btn-ghost btn-sm" id="refreshCliBtn" ${busy === 'cli' ? 'disabled' : ''}>${busy === 'cli' ? '<span class="spin"></span>识别中…' : '重新识别'}</button>
         </div>
         <div class="cli-list">${rows || '<p class="run-empty">没有发现支持的命令行工具。</p>'}</div>
-        ${feedback.text && tab === 'local' ? `<p class="config-feedback ${esc(feedback.kind)}" role="status">${esc(feedback.text)}</p>` : ''}
+        ${feedback.text ? (feedback.kind === 'error' ? errorFeedbackHtml() : `<p class="config-feedback ${esc(feedback.kind)}" role="status">${esc(feedback.text)}</p>`) : ''}
         <div class="config-note"><b>怎么用？</b> 本机有可用 CLI 时，回到写作助手选择它，点「让 AI 直接写」。没装 CLI 也没关系，切到「自定义 API」即可。</div>`;
     }
 
@@ -1661,7 +1671,9 @@
             <button type="button" class="btn btn-ghost" id="apiTestBtn" ${busy === 'test' || busy === 'save' ? 'disabled' : ''}>${busy === 'test' ? '<span class="spin"></span>正在测试…' : '测试连接'}</button>
             <button type="submit" class="btn btn-primary" id="apiSaveBtn" ${busy === 'test' || busy === 'save' ? 'disabled' : ''}>${busy === 'save' ? '<span class="spin"></span>正在保存…' : '保存并使用'}</button>
           </div>
-          <p class="config-feedback ${esc(feedback.kind)}" id="apiFeedback" role="status">${esc(feedback.text || '测试连接会发送一次很短的请求，可能消耗少量额度。')}</p>
+          ${feedback.kind === 'error' && feedback.text
+            ? errorFeedbackHtml()
+            : `<p class="config-feedback ${esc(feedback.kind)}" id="apiFeedback" role="status">${esc(feedback.text || '测试连接会发送一次很短的请求，可能消耗少量额度。')}</p>`}
           ${api.configured ? `<div class="api-danger-row"><button type="button" class="link-btn danger-link" id="apiClearBtn">${clearArmed ? '确认清除本机保存的 API 配置' : '清除已保存的 API 配置'}</button>${clearArmed ? '<span class="danger-note">会删除地址、模型和 Key</span>' : ''}</div>` : ''}
         </form>`;
     }
@@ -1697,6 +1709,9 @@
       if (focusSelector) {
         const el = modalCard.querySelector(focusSelector);
         if (el) setTimeout(() => { if (el.isConnected) { try { el.focus(); } catch (e) {} } }, 20);
+      } else if (feedback.kind === 'error') {
+        const fbEl = modalCard.querySelector('#apiFeedback');
+        if (fbEl) setTimeout(() => { if (fbEl.isConnected) { try { fbEl.scrollIntoView({ block: 'nearest' }); } catch (e) {} } }, 20);
       }
     }
 
@@ -1723,7 +1738,7 @@
         rerender();
       }).catch((e) => {
         busy = '';
-        feedback = { kind: 'error', text: e.message || '识别失败，请再试一次。' };
+        feedback = { kind: 'error', text: e.message || '识别失败，请再试一次。', action: '重新识别' };
         rerender();
       });
     }
@@ -1744,7 +1759,7 @@
         toast(`已把 ${provider ? provider.label : id} 设为默认`);
       }).catch((e) => {
         busy = '';
-        feedback = { kind: 'error', text: e.message || '设置失败，请再试一次。' };
+        feedback = { kind: 'error', text: e.message || '设置失败，请再试一次。', action: '设为默认' };
         rerender();
       });
     }
@@ -1769,7 +1784,7 @@
         rerender();
       }).catch((e) => {
         busy = '';
-        feedback = { kind: 'error', text: e.message || '连接测试失败，请检查地址、Key 和模型。' };
+        feedback = { kind: 'error', text: e.message || '连接测试失败，请检查地址、Key 和模型。', action: '测试连接' };
         rerender();
       });
     }
@@ -1804,7 +1819,7 @@
         }
       }).catch((e) => {
         busy = '';
-        feedback = { kind: 'error', text: e.message || '保存失败，请检查配置。' };
+        feedback = { kind: 'error', text: e.message || '保存失败，请检查配置。', action: '保存并使用' };
         rerender();
       });
     }
@@ -1829,7 +1844,7 @@
       }).catch((e) => {
         busy = '';
         clearArmed = false;
-        feedback = { kind: 'error', text: e.message || '清除失败，请再试一次。' };
+        feedback = { kind: 'error', text: e.message || '清除失败，请再试一次。', action: '清除已保存的 API 配置' };
         rerender();
       });
     }
@@ -1853,6 +1868,15 @@
       if (baseEl) baseEl.addEventListener('input', () => { draft.base_url = baseEl.value; });
       if (keyEl) keyEl.addEventListener('input', () => { draft.api_key = keyEl.value; });
       if (modelEl) modelEl.addEventListener('input', () => { draft.model = modelEl.value; });
+      modalCard.querySelectorAll('[data-copy-error]').forEach(btn => btn.addEventListener('click', async () => {
+        const ok = await copyText(feedback.text || '');
+        toast(ok ? '已复制错误信息' : '复制失败，请手动选中错误文字复制', ok ? {} : { type: 'error' });
+      }));
+      modalCard.querySelectorAll('[data-report-error]').forEach(btn => btn.addEventListener('click', () => {
+        const where = tab === 'api' ? '自定义 API' : '本机命令行';
+        const action = feedback.action ? ` · ${feedback.action}` : '';
+        showFeedback(`AI 设置 → ${where}${action}时报错：\n${feedback.text}`);
+      }));
       const presetEl = modalCard.querySelector('#apiPreset');
       if (presetEl) presetEl.addEventListener('change', () => {
         const preset = (state.ai.api_presets || []).find(p => p.id === presetEl.value);
@@ -3212,6 +3236,7 @@
     let output = '';
     let reasoningTokens = 0;
     let finishedRunId = null;
+    let lastRunError = '';
     let currentLabel = provider.label || provider.id;
     const $r = (sel) => modalCard.querySelector(sel);
 
@@ -3246,7 +3271,11 @@
       </div>
       <div class="run-error" id="runError" hidden>
         <p id="runErrorMessage"></p>
-        <button type="button" class="link-btn" id="runOpenConfigBtn">打开 AI 设置</button>
+        <div class="run-error-actions">
+          <button type="button" class="link-btn" id="runCopyErrorBtn">复制错误</button>
+          <button type="button" class="link-btn" id="runFeedbackBtn">反馈这个问题</button>
+          <button type="button" class="link-btn" id="runOpenConfigBtn">打开 AI 设置</button>
+        </div>
       </div>
       <div class="run-footer">
         <span class="run-meta" id="runMeta">已用时 0 秒</span>
@@ -3442,10 +3471,11 @@
       if (title) title.textContent = copy.failed;
       const sub = $r('#runSub');
       if (sub) sub.textContent = '可以看看下面的提示，换一个来源或稍后再试。';
+      lastRunError = message || '';
       const errorBox = $r('#runError');
       const errorMsg = $r('#runErrorMessage');
       if (errorBox) errorBox.hidden = false;
-      if (errorMsg) errorMsg.textContent = message;
+      if (errorMsg) errorMsg.textContent = lastRunError;
       const stopBtn = $r('#runStopBtn');
       const retryBtn = $r('#runRetryBtn');
       const copyBtn = $r('#runCopyBtn');
@@ -3636,6 +3666,13 @@
         if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
         closeModal();
         setTimeout(() => { openLift('aiReply'); }, 70);
+      });
+      root.querySelector('#runCopyErrorBtn').addEventListener('click', async () => {
+        const ok = await copyText(lastRunError || '');
+        toast(ok ? '已复制错误信息' : '复制失败，请手动选中错误文字复制', ok ? {} : { type: 'error' });
+      });
+      root.querySelector('#runFeedbackBtn').addEventListener('click', () => {
+        showFeedback(`AI 写作时出错：\n来源：${currentLabel}\n${lastRunError}`);
       });
       root.querySelector('#runOpenConfigBtn').addEventListener('click', () => {
         const isApi = payload.engine === 'api';
@@ -5062,8 +5099,33 @@
       .replace(/\/home\/[^\/\s]+/g, '~');
   }
 
-  async function showFeedback() {
-    openModal(`<h2>问题反馈</h2>
+  async function buildFeedbackPayload(text) {
+    let diag = null;
+    try { diag = await api('/api/diagnostics'); } catch (e) { /* 忽略，仍然可以复制文字 */ }
+    const lines = ['【墨案 · 问题反馈】', '', '问题描述：', text, ''];
+    if (diag) {
+      lines.push(`版本：${diag.app} v${diag.version}`);
+      lines.push(`系统：${_maskPath(diag.platform)} · Python ${diag.python}`);
+      const failed = (diag.checks || []).filter(c => !c.ok);
+      lines.push(`诊断：${(diag.checks || []).length - failed.length}/${(diag.checks || []).length} 项通过` + (failed.length ? '；未通过：' + failed.map(c => c.name).join('、') : ''));
+      lines.push('检查明细：');
+      for (const c of (diag.checks || [])) {
+        lines.push(`- [${c.ok ? '通过' : '失败'}] ${c.name}${c.ok ? '' : '：' + _maskPath(c.detail)}`);
+      }
+    } else {
+      lines.push(`版本：v${(state.ai && state.ai.version) || ''}`);
+    }
+    lines.push('', '（以上为自动附带信息，不含密钥与书稿正文。）');
+    return lines.join('\n');
+  }
+
+  /** 问题反馈：独立弹窗，可叠在其它弹窗（如 AI 设置出错时）上面，不丢失当前表单内容。 */
+  async function showFeedback(prefill) {
+    const prefillText = typeof prefill === 'string' ? prefill : '';
+    const dlg = $('#feedbackModal');
+    const card = $('#feedbackCard');
+    if (!dlg || !card) return;
+    card.innerHTML = `<h2>问题反馈</h2>
       <p class="modal-lede">把遇到的问题或想要的功能写下来，点「复制反馈内容」；复制的内容会自动附带版本、系统与诊断摘要——<b>不会包含 API Key 和书稿正文</b>。</p>
       <label class="field-label" for="feedbackText">问题或建议</label>
       <textarea id="feedbackText" class="bk-note idea-result" rows="5" placeholder="例如：点「续写」后一直显示等待模型响应；或者：希望增加每日字数目标。"></textarea>
@@ -5071,39 +5133,39 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" data-close>关闭</button>
         <button type="button" class="btn btn-primary" id="feedbackCopyBtn"><svg class="icon"><use href="#i-copy"/></svg>复制反馈内容</button>
-      </div>`, (root) => {
-      const statusEl = root.querySelector('#feedbackStatus');
-      root.querySelector('#feedbackCopyBtn').addEventListener('click', async () => {
-        const text = (root.querySelector('#feedbackText').value || '').trim();
-        if (!text) { toast('先写一点问题描述', { type: 'error' }); root.querySelector('#feedbackText').focus(); return; }
-        let diag = null;
-        try { diag = await api('/api/diagnostics'); } catch (e) { /* 忽略，仍然可以复制文字 */ }
-        const lines = ['【墨案 · 问题反馈】', '', '问题描述：', text, ''];
-        if (diag) {
-          lines.push(`版本：${diag.app} v${diag.version}`);
-          lines.push(`系统：${_maskPath(diag.platform)} · Python ${diag.python}`);
-          const failed = (diag.checks || []).filter(c => !c.ok);
-          lines.push(`诊断：${(diag.checks || []).length - failed.length}/${(diag.checks || []).length} 项通过` + (failed.length ? '；未通过：' + failed.map(c => c.name).join('、') : ''));
-          lines.push('检查明细：');
-          for (const c of (diag.checks || [])) {
-            lines.push(`- [${c.ok ? '通过' : '失败'}] ${c.name}${c.ok ? '' : '：' + _maskPath(c.detail)}`);
-          }
-        } else {
-          lines.push(`版本：v${(state.ai && state.ai.version) || ''}`);
-        }
-        lines.push('', '（以上为自动附带信息，不含密钥与书稿正文。）');
-        const payload = lines.join('\n');
-        try {
-          await copyText(payload);
-          statusEl.textContent = '已复制反馈内容，粘贴发给作者即可。';
-          toast('已复制反馈内容');
-        } catch (e) {
-          root.querySelector('#feedbackText').value = payload;
-          statusEl.textContent = '没能自动复制，已把反馈内容填进上面的文本框，请手动全选复制。';
-          toast('请手动全选复制', { type: 'error' });
-        }
-      });
-    }, { className: 'modal-card-feedback', focusFirst: false });
+      </div>`;
+    const textEl = card.querySelector('#feedbackText');
+    const statusEl = card.querySelector('#feedbackStatus');
+    textEl.value = prefillText;
+    card.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => dlg.close()));
+    card.querySelector('#feedbackCopyBtn').addEventListener('click', async () => {
+      const text = (textEl.value || '').trim();
+      if (!text) { toast('先写一点问题描述', { type: 'error' }); textEl.focus(); return; }
+      const payload = await buildFeedbackPayload(text);
+      const ok = await copyText(payload);
+      if (ok) {
+        statusEl.textContent = '已复制反馈内容，粘贴发给作者即可。';
+        toast('已复制反馈内容');
+      } else {
+        textEl.value = payload;
+        textEl.focus();
+        textEl.setSelectionRange(0, payload.length);
+        statusEl.textContent = '没能自动复制，已把反馈内容填进上面的文本框，请手动全选复制。';
+        toast('请手动全选复制', { type: 'error' });
+      }
+    });
+    if (!dlg.dataset.bound) {
+      dlg.dataset.bound = '1';
+      dlg.addEventListener('click', (ev) => { if (ev.target === dlg) dlg.close(); });
+    }
+    if (!dlg.open) dlg.showModal();
+    if (prefillText) {
+      setTimeout(() => {
+        if (!textEl.isConnected) return;
+        textEl.focus();
+        textEl.setSelectionRange(textEl.value.length, textEl.value.length);
+      }, 30);
+    }
   }
 
   /** 用系统默认浏览器打开外链（打包版走本地接口；浏览器直跑则回退 window.open）。 */
@@ -5227,7 +5289,7 @@
       root.querySelector('#helpSampleBtn').addEventListener('click', createSampleBook);
       root.querySelector('#diagnosticsBtn').addEventListener('click', showDiagnostics);
       root.querySelector('#checkUpdateBtn').addEventListener('click', checkUpdate);
-      root.querySelector('#feedbackBtn').addEventListener('click', showFeedback);
+      root.querySelector('#feedbackBtn').addEventListener('click', () => showFeedback());
       root.querySelector('#shutdownBtn').addEventListener('click', () => {
         openModal(`<h2>要退出写作台了吗？</h2>
           <p class="modal-text">会先把没保存的字存好。退出只是关掉本地的小服务，稿子不会丢，下次双击「墨案」就能接着写。</p>

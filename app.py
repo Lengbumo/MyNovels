@@ -37,7 +37,7 @@ import writing_control  # noqa: E402
 APP_ID = "mynovels"
 APP_NAME = "墨案"
 APP_SUBTITLE = "本地 AI 长篇写作台"
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.1"
 MAX_BODY = 4 * 1024 * 1024
 MAX_UPLOAD = 300 * 1024 * 1024
 
@@ -189,10 +189,16 @@ def ai_status():
 UPDATE_CHECK_TIMEOUT = 4
 
 
+def _open_https(req, timeout=None):
+    """带系统根证书的 HTTPS 请求（打包版 macOS 需要显式加载系统证书）。"""
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=api_ai.ssl_context()))
+    return opener.open(req, timeout=timeout)
+
+
 def _fetch_update_json(url):
     """读取更新信息 JSON（单独拆出来方便测试）。"""
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=UPDATE_CHECK_TIMEOUT) as resp:
+    with _open_https(req, timeout=UPDATE_CHECK_TIMEOUT) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -271,7 +277,7 @@ def _fetch_github_release(url):
         "Accept": "application/vnd.github+json",
         "User-Agent": "mokean-desktop",
     })
-    with urllib.request.urlopen(req, timeout=UPDATE_CHECK_TIMEOUT) as resp:
+    with _open_https(req, timeout=UPDATE_CHECK_TIMEOUT) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

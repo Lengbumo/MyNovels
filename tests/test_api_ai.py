@@ -134,6 +134,17 @@ class ApiAiTests(unittest.TestCase):
         self.assertTrue(res2["ok"])
         self.assertEqual(sum(1 for r in MockApiHandler.seen if r["body"].get("model") == "retry-max-tokens"), 2)
 
+    def test_ssl_context_loads_macos_system_roots_when_frozen_paths_missing(self):
+        from unittest.mock import MagicMock, patch
+
+        fake_ctx = MagicMock()
+        with patch.object(api_ai.sys, "platform", "darwin"), \
+             patch.object(api_ai.ssl, "create_default_context", return_value=fake_ctx), \
+             patch.object(api_ai.os.path, "isfile", side_effect=lambda p: p == "/etc/ssl/cert.pem"):
+            got = api_ai.ssl_context()
+        self.assertIs(got, fake_ctx)
+        fake_ctx.load_verify_locations.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+
 
 if __name__ == "__main__":
     unittest.main()

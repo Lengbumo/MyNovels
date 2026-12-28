@@ -430,7 +430,7 @@ h1, h2, h3, p { margin: 0; }
   display: flex; justify-content: center; align-items: flex-start; gap: 18px;
 }
 .paper {
-  position: relative; flex: 1 1 0%; width: auto; min-width: 0; max-width: 1120px; margin: 0;
+  position: relative; flex: 1 1 0%; width: auto; min-width: 0; max-width: none; margin: 0;
   min-height: calc(100% - 6px);
   background: var(--paper); border-radius: 3px 6px 6px 3px;
   box-shadow: var(--shadow);
@@ -660,6 +660,19 @@ h1, h2, h3, p { margin: 0; }
   background: var(--surface); padding: 10px 12px; font-size: 14px; line-height: 1.6;
   color: var(--ink); outline: none; transition: border-color .15s, box-shadow .15s;
 }
+/* 单行输入与下拉统一 44px 高：WKWebView / macOS 的原生 select 会锁死系统控件高度并忽略 padding */
+.form-field input, .form-field select { height: 44px; padding-top: 0; padding-bottom: 0; }
+.form-field select {
+  -webkit-appearance: none; appearance: none;
+  padding: 0 34px 0 12px; line-height: 42px; cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
+    linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+.form-field select:disabled { opacity: .5; cursor: not-allowed; }
 .form-field textarea { resize: vertical; min-height: 64px; }
 .form-field input:focus, .form-field textarea:focus, .form-field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .form-field .opt { color: var(--ink-3); font-weight: 400; }
@@ -742,9 +755,13 @@ h1, h2, h3, p { margin: 0; }
 .key-toggle { position: absolute; right: 6px; border: none; background: transparent; color: var(--accent); font-size: 12px; padding: 6px 7px; border-radius: 6px; }
 .key-toggle:hover { background: var(--accent-soft); }
 .api-config-actions { display: flex; align-items: center; gap: 9px; margin-top: 3px; }
-.config-feedback { min-height: 38px; margin-top: 11px; padding: 9px 11px; border-radius: 8px; background: var(--surface); color: var(--ink-3); font-size: 12px; line-height: 1.65; }
+.config-feedback { min-height: 38px; margin-top: 11px; padding: 9px 11px; border-radius: 8px; background: var(--surface); color: var(--ink-3); font-size: 12px; line-height: 1.65; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.config-feedback p { margin: 0; }
 .config-feedback.ok { color: var(--accent); background: var(--accent-soft); }
 .config-feedback.error { color: var(--danger); background: rgba(168, 50, 38, .08); }
+.config-feedback-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 13px; margin-top: 5px; }
+.config-feedback-actions .link-btn { color: inherit; font-size: 11.5px; text-decoration-color: currentColor; opacity: .82; }
+.config-feedback-actions .link-btn:hover { opacity: 1; }
 .api-danger-row { display: flex; align-items: center; gap: 9px; margin-top: 11px; flex-wrap: wrap; }
 .danger-link { color: var(--danger); }
 .danger-note { font-size: 11.5px; color: var(--ink-3); }
@@ -798,8 +815,10 @@ h1, h2, h3, p { margin: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; flex: none;
   margin: 10px 24px 0; padding: 11px 13px; border: 1px solid rgba(168, 50, 38, .26); border-radius: 9px;
   background: rgba(168, 50, 38, .07); color: var(--danger); font-size: 12.5px; line-height: 1.65;
+  user-select: text; -webkit-user-select: text;
 }
 .run-error p { margin: 0; }
+.run-error-actions { display: flex; align-items: center; gap: 12px; flex: none; flex-wrap: wrap; }
 .run-error .link-btn { color: var(--danger); flex: none; }
 .run-footer {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; flex: none;

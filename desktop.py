@@ -83,6 +83,7 @@ def main(argv=None):
                 webview.create_window(
                     "墨案 · 本地 AI 长篇写作台", url,
                     width=1280, height=860, min_size=(960, 640),
+                    text_select=True,  # 允许选中文字：报错信息、成稿、AI 回复都能复制
                 )
                 webview.start()
     except KeyboardInterrupt:

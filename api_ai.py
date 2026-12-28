@@ -9,7 +9,10 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -32,11 +35,33 @@ def chat_completions_url(base_url):
     return url + "/chat/completions"
 
 
+def ssl_context():
+    """HTTPS 证书校验上下文。
+
+    macOS 打包版（PyInstaller）里 OpenSSL 的默认证书目录还停在构建机路径，
+    用户机器上找不到 cert.pem，所有 HTTPS 都会报：
+    [SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate。
+    这里显式补上 macOS 自带的系统根证书；Windows 的 ssl 默认会读系统证书库。
+    """
+    ctx = ssl.create_default_context()
+    if sys.platform == "darwin":
+        for ca_file in ("/etc/ssl/cert.pem",):
+            if not os.path.isfile(ca_file):
+                continue
+            try:
+                ctx.load_verify_locations(cafile=ca_file)
+                break
+            except (ssl.SSLError, OSError):
+                continue
+    return ctx
+
+
 def _opener_for(url):
     host = (urlsplit(url).hostname or "").lower()
+    handlers = [urllib.request.HTTPSHandler(context=ssl_context())]
     if host in ("localhost", "127.0.0.1", "::1"):
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener()
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
 
 
 def _redact(text, api_key):
