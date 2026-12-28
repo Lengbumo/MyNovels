@@ -416,6 +416,7 @@
       setSaveState('saved', doc.updated_at);
       renderNav();
       updateAssistantState();
+      refreshSectionHint();
       $('#paperWrap').scrollTop = 0;
       closeMobileSidebar();
     } catch (e) {
@@ -1912,13 +1913,19 @@
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>正在整理写作包…';
     try {
+      let doceditPayload = null;
       if (!rewritePending() && state.assistant.kind === 'section') {
-        const ready = await ensureSectionTargetReady();
-        if (!ready) return;
+        const mode = await resolveSectionRunMode();
+        if (mode === 'docedit') doceditPayload = { kind: 'docedit', path: state.doc.path, extra: $('#extraNote').value };
+        else if (mode !== 'section') return;
       }
       const rwPayload = currentRewritePayload($('#extraNote').value, null);
       let data;
-      if (rwPayload) {
+      if (doceditPayload) {
+        data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, { method: 'POST', body: doceditPayload });
+        state.lastPack = data;
+        $('#packMeta').textContent = `包里装了：${data.sources.map(s => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
+      } else if (rwPayload) {
         data = await api(`/api/books/${encodeURIComponent(state.book.name)}/pack`, { method: 'POST', body: rwPayload });
         state.lastPack = data;
         $('#packMeta').textContent = `包里装了：${data.sources.map(s => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
@@ -1926,7 +1933,7 @@
         data = await buildPack(state.assistant.kind);
       }
       const ok = await copyText(data.pack);
-      if (ok) toast(rwPayload ? '改写写作包已复制！去 AI 里粘贴，再把结果贴回回复框' : '写作包已复制！打开你常用的 AI，粘贴发送就行');
+      if (ok) toast(doceditPayload || rwPayload ? '改写写作包已复制！去 AI 里粘贴，再把结果贴回回复框' : '写作包已复制！打开你常用的 AI，粘贴发送就行');
       else openPackModal(data, '没能自动复制，请在这里手动选中复制：');
     } catch (e) {
       toast(e.message, { type: 'error' });
@@ -2336,9 +2343,22 @@
       noteState.hits = [];
       hint.hidden = false;
       hint.classList.remove('is-multi');
+      if (!state.sectionTarget) {
+        const text0 = note.value.trim();
+        if (text0) {
+          const seq = ++noteState.seq;
+          let hits0 = [];
+          try { hits0 = await resolveSectionHits(text0); } catch (e) { hits0 = []; }
+          if (seq !== noteState.seq || state.assistant.kind !== 'section' || rewritePending()) return;
+          if (hits0.length === 1) state.sectionTarget = hits0[0];
+        }
+      }
       const t = state.sectionTarget;
       if (t) { txt.textContent = `将改：《${t.label}》› ${t.title}`; pick.textContent = '换一节…'; }
-      else { txt.textContent = '还没选要改哪一节'; pick.textContent = '选一节…'; }
+      else if (state.doc && !state.doc.is_chapter) {
+        txt.textContent = `未指定小节：按整份《${docLabelOf(state.doc.path)}》来改，改完先看对比`;
+        pick.textContent = '选一节…';
+      } else { txt.textContent = '还没选要改哪一节'; pick.textContent = '选一节…'; }
       return;
     }
     const text = note.value.trim();
@@ -2356,19 +2376,27 @@
     pick.textContent = '改用「改一节」';
   }
 
-  /** 「改一节」要开跑前：确保有一个明确的小节（已选的 / 从交代里认出来的 / 让用户挑）。 */
-  async function ensureSectionTargetReady() {
-    const note = $('#extraNote');
-    const text = note ? note.value.trim() : '';
-    let target = state.sectionTarget;
-    if (!target) {
-      let hits = [];
-      try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
-      if (hits.length === 1) { target = hits[0]; state.sectionTarget = target; }
-      else { openSectionPicker({ text, hits }); return false; }
+  /** 「改一节」要开跑前决定怎么改（不弹窗问用户）：
+   *  - 交代里点到小节名 / 之前选过某一节 → 只改这一节；
+   *  - 都没指定、当前就开着一份档案文档 → 按整份档案改（AI 输出后先给逐段对比再采纳）；
+   *  - 当前在章节上又没选节 → 提示先打开档案或点「选一节…」。 */
+  async function resolveSectionRunMode() {
+    if (!state.sectionTarget) {
+      const note = $('#extraNote');
+      const text = note ? note.value.trim() : '';
+      if (text) {
+        let hits = [];
+        try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
+        if (hits.length === 1) state.sectionTarget = hits[0];
+      }
     }
-    const ok = await prepareSectionRewrite(target);
-    return !!ok;
+    if (state.sectionTarget) {
+      const ok = await prepareSectionRewrite(state.sectionTarget);
+      return ok ? 'section' : 'none';
+    }
+    if (state.doc && !state.doc.is_chapter) return 'docedit';
+    toast('「改一节」用在总纲 / 人物 / 伏笔这些档案上：先打开要改的档案；或点下面「选一节…」挑一节', { type: 'error' });
+    return 'none';
   }
 
   function openSectionPicker(prefill = {}) {
@@ -2719,7 +2747,7 @@
     } catch (e) { toast(e.message, { type: 'error' }); return; }
     if (prev.stats.identical) { toast('这一稿和原文没有差异，不用替换'); return; }
     const blocks = prev.blocks || [];
-    const kindWord = kind === 'polish' ? '润色' : '续写';
+    const kindWord = kind === 'polish' ? '润色' : kind === 'docedit' ? '修改' : '续写';
     const bits = [];
     if (prev.stats.changed) bits.push(`修改 ${prev.stats.changed} 处`);
     if (prev.stats.inserted) bits.push(`新增 ${prev.stats.inserted} 段`);
@@ -2771,7 +2799,7 @@
       root.querySelector('#diffConfirm').addEventListener('click', async () => {
         const merged = compose(collectChoices());
         if (kind === 'continue' && !merged.trim()) { toast('至少勾选一段再确认', { type: 'error' }); return; }
-        if (kind === 'polish' && merged.trim() === String(prev.old_body || '').trim()) {
+        if ((kind === 'polish' || kind === 'docedit') && merged.trim() === String(prev.old_body || '').trim()) {
           toast('你保留了全部原文，没有需要应用的变化');
           return;
         }
@@ -3097,6 +3125,7 @@
         : kind === 'volume' ? '卷纲已存进《卷章规划》'
         : kind === 'continue' ? '已经接到本章末尾啦'
         : kind === 'rewrite' ? (rwSection ? `已改好《${rwSection.label || ''}》的「${rwSection.title || ''}」，其余内容没动` : '选中的片段已经替换好啦')
+        : kind === 'docedit' ? '已按你的话改好这份档案，原稿备份好了'
         : '润色稿已替换正文，原稿备份好了';
       toast(msg, res.prev_text ? { action: { label: '撤销', onClick: () => undoLastApply() }, duration: 10000 } : {});
       return true;
@@ -3130,7 +3159,8 @@
     }
     const kind = state.assistant.kind;
     if (kind === 'section') {
-      toast('先在交代里写要求，选好要改的小节，再点「复制写作包」或「让 AI 直接写」', { type: 'error' });
+      if (state.doc && !state.doc.is_chapter) { await showDiffPreview('docedit', reply); return; }
+      toast('先在交代里写要求，再点「复制写作包」或「让 AI 直接写」', { type: 'error' });
       return;
     }
     if (!userCanUse(kind)) { toast('这个动作要用在正文章节上，请先在左边点开一章正文', { type: 'error' }); return; }
@@ -3164,6 +3194,7 @@
       const label = REWRITE_LABELS[action] || '改写';
       return { running: `正在${label}选中的片段`, done: '改写好了，看看这一稿', failed: '这段没改成' };
     }
+    if (kind === 'docedit') return { running: '正在按你的话改这份档案', done: '改好了，先看看哪里变了', failed: '这份档案没改成' };
     return { running: '正在策划下一章细纲', done: '细纲写好了，看看这一版', failed: '细纲没写出来' };
   }
 
@@ -3373,7 +3404,9 @@
       const sub = $r('#runSub');
       if (sub) sub.textContent = payload.kind === 'rewrite'
         ? '满意就点「替换选中的这段」直接写回原文；替换前会自动留备份，替换后可以撤销。'
-        : '已经放进下面的回复框。你可以先关掉这里，确认满意后再点「用上」。';
+        : payload.kind === 'docedit'
+          ? '已经按你的话改好整份文档。点「看看哪里变了」逐段对比，只采用你想改的段落。'
+          : '已经放进下面的回复框。你可以先关掉这里，确认满意后再点「用上」。';
       setRunState('done', '写好了');
       setProgress('done');
       const stopBtn = $r('#runStopBtn');
@@ -3386,6 +3419,7 @@
       if (acceptBtn) {
         acceptBtn.hidden = !output;
         if (payload.kind === 'rewrite') acceptBtn.textContent = '替换选中的这段';
+        else if (payload.kind === 'docedit') acceptBtn.textContent = '看看哪里变了';
       }
       const saveCandBtn = $r('#runSaveCandBtn');
       if (saveCandBtn) saveCandBtn.hidden = !(output && payload.path && /^04-正文\//.test(payload.path) && ['continue', 'polish', 'rewrite'].includes(payload.kind));
@@ -3577,6 +3611,13 @@
         } catch (e) { toast(e.message, { type: 'error' }); }
       });
       root.querySelector('#runAcceptBtn').addEventListener('click', async () => {
+        if (payload.kind === 'docedit') {
+          if (!output) return;
+          if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
+          closeModal();
+          setTimeout(() => { showDiffPreview('docedit', output); }, 80);
+          return;
+        }
         if (payload.kind === 'rewrite') {
           if (!output) return;
           if (finishedRunId) state.lastRun = { id: finishedRunId, kind: payload.kind };
@@ -3628,8 +3669,13 @@
       return;
     }
     if (!rewritePending() && kind === 'section') {
-      const ready = await ensureSectionTargetReady();
-      if (!ready) return;
+      const mode = await resolveSectionRunMode();
+      if (mode === 'docedit') {
+        if (state.dirty) await saveNow();
+        showAiRunModal({ kind: 'docedit', path: state.doc.path, extra: $('#extraNote').value, engine: provider.id }, provider);
+        return;
+      }
+      if (mode !== 'section') return;
     }
     const rwPayload = currentRewritePayload($('#extraNote').value, provider);
     if (rwPayload) {

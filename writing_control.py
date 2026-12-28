@@ -11,6 +11,7 @@ MODE_ALIASES = {
     "continue": "draft",
     "polish": "revision",
     "rewrite": "revision",
+    "docedit": "revision",
     "summary": "archive",
     "volume": "outline",
 }

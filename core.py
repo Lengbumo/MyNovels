@@ -60,6 +60,7 @@ KINDS = {
     "volume": "出分卷卷纲",
     "inspiration": "生成灵感方向",
     "planning": "生成策划案",
+    "docedit": "按你的话改这份档案",
 }
 PLAN_TABLE_GUIDE = [
     "- 在策划案最后，请附带以下五张 Markdown 表格（标题、列名、顺序必须完全一致；表格里只放数据，不要加粗、不要合并单元格）：",
@@ -1069,7 +1070,7 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
 
     # 局部改写（rewrite）既支持正文章节，也支持大纲 / 设定等档案文档
     rewrite_doc = None
-    if kind == "rewrite" and current is None and path:
+    if kind in ("rewrite", "docedit") and current is None and path:
         try:
             rel_doc = "/".join(_rel_parts(path))
             doc_file = _doc_path(book, rel_doc)
@@ -1180,6 +1181,13 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append("要求：")
         lines.append("- 写清：本卷阶段目标、核心冲突、关键事件、中段转折、卷高潮、阶段结局、人物成长、伏笔埋设与回收、下一卷引子。")
         lines.append("- 只输出卷纲本身，不要解释思路，不要复述档案；未确认的内容标成「建议/待确认」。")
+    elif kind == "docedit":
+        if current is None and rewrite_doc is None:
+            raise UserError("要先打开一份书稿档案（总纲 / 人物 / 伏笔…）再让 AI 改")
+        lines.append("请按下面「作者本次的补充要求」，修改《" + meta["title"] + "》的这份书稿档案。")
+        lines.append("要求：")
+        lines.append("- 只改作者明确要求涉及的那部分；没有被要求改的段落、表格、条目原样保留，不润色、不扩写、不改写措辞、不调整顺序。")
+        lines.append("- 输出修改后的完整文档（Markdown），保留原有标题层级（# / ## / ###）与表格结构；不要解释、不要加代码块围栏、不要省略任何部分。")
     else:  # polish
         if current is None:
             raise UserError("润色只能用在正文章节上，请先在左侧选中一个章节")
@@ -1310,6 +1318,15 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         lines.append(f"===== 当前章节正文（第 {current['num']} 章 {current['title']}） =====")
         lines.append(cur_body.strip() or "（这一章还没有正文）")
         lines.append("")
+    elif kind == "docedit":
+        if rewrite_doc is not None:
+            cur_raw = _read_book_doc(bdir, rewrite_doc["path"])
+            _, cur_body = strip_frontmatter(cur_raw)
+            lines.append(f"===== 要修改的完整档案（{rewrite_doc['label']}） =====")
+            lines.append(cur_body.strip() or "（这里还没有正文）")
+            lines.append("")
+            lines.append("（请按作者的要求做最小修改，然后输出修改后的完整文档。）")
+            lines.append("")
     elif kind in ("resume", "volume", "inspiration", "planning"):
         pass
 
@@ -1369,6 +1386,33 @@ def _replace_anchor(body, needle, replacement, anchor):
     return body[:start + lead] + replacement + body[end - trail:]
 
 
+def _apply_doc_edit(book, rel_norm, text):
+    """按作者的话改整份档案文档（out 完整文档）。"""
+    if rel_norm.startswith(CHAPTER_DIR + "/"):
+        raise UserError("这个任务只用于书稿档案文档")
+    doc_path = _doc_path(book, rel_norm)
+    if not doc_path.is_file():
+        raise NotFound("找不到这个文档")
+    raw = doc_path.read_text(encoding="utf-8-sig", errors="replace")
+    prefix, old_body = strip_frontmatter(raw)
+    old_body = (old_body or "").strip()
+    new_body = (text or "").strip()
+    if not new_body:
+        raise UserError("AI 没有返回可用内容")
+    # 模型偶尔会漏掉文档的一级标题：补回原标题，免得标题层级乱掉
+    if old_body.startswith("# "):
+        first_h1 = old_body.splitlines()[0].strip()
+        if not new_body.startswith("# "):
+            new_body = first_h1 + "\n\n" + new_body
+    new_raw = prefix + new_body + "\n"
+    if new_raw.strip() == raw.strip():
+        raise UserError("这一版和原文没有变化，不用保存")
+    payload = write_doc(book, rel_norm, new_raw, None)
+    payload["prev_text"] = raw
+    payload["applied"] = "docedit"
+    return payload
+
+
 def _apply_doc_rewrite(book, rel_norm, text, target, anchor):
     """改写档案文档（总纲 / 人物卡 / 伏笔…）里的一段：按 anchor 精确替换，只改这一段。"""
     doc_path = _doc_path(book, rel_norm)
@@ -1399,7 +1443,8 @@ def apply_generation(book, kind, path, text, target=None, anchor=None):
     text = clean_ai_text(text)
     if not text.strip():
         raise UserError("还没有粘贴 AI 的回复")
-    text = _strip_leading_heading(text)   # 模型常自带「# 第 1 章细纲 / 摘要卡」这类一级标题，去掉避免层级乱
+    if kind != "docedit":
+        text = _strip_leading_heading(text)   # 模型常自带「# 第 1 章细纲 / 摘要卡」这类一级标题，去掉避免层级乱
     bdir = _book_dir(book)
 
     if kind == "planning":
@@ -1461,6 +1506,8 @@ def apply_generation(book, kind, path, text, target=None, anchor=None):
         return write_doc(book, "03-当前进度.md", new_raw, None) | {"prev_text": raw, "applied": "resume"}
 
     rel_norm = "/".join(_rel_parts(path or ""))
+    if kind == "docedit":
+        return _apply_doc_edit(book, rel_norm, text)
     if kind == "rewrite" and not rel_norm.startswith(CHAPTER_DIR + "/"):
         # 档案 / 大纲里的小节改写：只换 anchor 指到的那一段，其余内容由程序保证原样不动
         return _apply_doc_rewrite(book, rel_norm, text, target, anchor)
@@ -1563,16 +1610,51 @@ def paragraph_diff(old_text, new_text):
 
 
 def build_change_preview(book, kind, path, text):
-    """生成「对比并采纳」所需的数据：续写给逐段 insert，润色给段落级 change。"""
-    if kind not in ("continue", "polish"):
-        raise UserError("只有续写和润色支持对比预览")
-    clean = _strip_leading_heading(text)
+    """生成「对比并采纳」所需的数据：续写逐段 insert，润色 / 档案整篇改逐段 change。"""
+    if kind not in ("continue", "polish", "docedit"):
+        raise UserError("只有续写、润色和改档案支持对比预览")
+    clean = clean_ai_text(text).strip() if kind == "docedit" else _strip_leading_heading(text)
     if not clean:
         raise UserError("还没有可用的 AI 回复")
     rel_norm = "/".join(_rel_parts(path or ""))
+    bdir = _book_dir(book)
+
+    if kind == "docedit":
+        if rel_norm.startswith(CHAPTER_DIR + "/"):
+            raise UserError("这个任务只用于书稿档案文档")
+        doc_path = _doc_path(book, rel_norm)
+        if not doc_path.is_file():
+            raise NotFound("找不到这个文档")
+        raw = _read_book_doc(bdir, rel_norm)
+        _, body = strip_frontmatter(raw)
+        body = (body or "").strip()
+        # 模型漏了一级标题时补回（与真正写回时同一规则），免得对比里把标题算成删除
+        if body.startswith("# "):
+            first_h1 = body.splitlines()[0].strip()
+            if not clean.startswith("# "):
+                clean = first_h1 + "\n\n" + clean
+        blocks = paragraph_diff(body, clean)
+        new_body = clean
+        changes = [b for b in blocks if b["op"] == "change"]
+        replaced = [b for b in changes if b["old"] and b["new"]]
+        removed = [b for b in changes if b["old"] and not b["new"]]
+        added = [b for b in changes if not b["old"] and b["new"]]
+        return {
+            "kind": kind,
+            "path": rel_norm,
+            "old_body": body,
+            "new_body": new_body,
+            "blocks": blocks,
+            "stats": {
+                "changed": len(replaced),
+                "inserted": sum(len(b["new"]) for b in added),
+                "removed": sum(len(b["old"]) for b in removed),
+                "identical": not changes,
+            },
+        }
+
     if not rel_norm.startswith(CHAPTER_DIR + "/"):
         raise UserError("只能在正文章节上使用")
-    bdir = _book_dir(book)
     chapter = next((c for c in _list_chapters(bdir) if c["path"] == rel_norm), None)
     if chapter is None:
         raise NotFound("找不到这个章节")

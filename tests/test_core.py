@@ -471,6 +471,22 @@ class RewriteAndReviewTests(CoreTestBase):
         self.assertIn("## 基本信息", res["body"])
         self.assertNotIn(seg.strip()[:20], res["body"])
 
+    def test_docedit_pack_preview_and_apply(self):
+        pack = core.build_writing_pack("测试之书", "docedit", path="00-总纲与世界观.md", extra="只改世界观与底层规则，其他不要动")
+        self.assertIn("要修改的完整档案（总纲与世界观）", pack["pack"])
+        self.assertIn("只改作者明确要求涉及的那部分", pack["pack"])
+        raw = core._read_book_doc(core._book_dir("测试之书"), "00-总纲与世界观.md")
+        _, old_body = core.strip_frontmatter(raw)
+        new_body = old_body.replace("世界观与底层规则", "世界观与底层规则（已改）", 1)
+        prev = core.build_change_preview("测试之书", "docedit", "00-总纲与世界观.md", new_body)
+        self.assertEqual(prev["kind"], "docedit")
+        self.assertFalse(prev["stats"]["identical"])
+        self.assertTrue(any(b["op"] == "change" for b in prev["blocks"]))
+        res = core.apply_generation("测试之书", "docedit", "00-总纲与世界观.md", new_body)
+        self.assertEqual(res["applied"], "docedit")
+        self.assertIn("（已改）", res["body"])
+        self.assertIn("## 文风与避雷", res["body"])
+
     def test_rewrite_pack_allows_archive_doc_and_custom_action(self):
         pack = core.build_writing_pack(
             "测试之书", "rewrite", path="00-总纲与世界观.md",
