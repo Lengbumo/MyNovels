@@ -158,7 +158,7 @@
 
   const ASSISTANT_COPY = {
     outline: { apply: '存进《当前进度》' },
-    section: { apply: '替换这一节' },
+    section: { apply: '对比并采纳' },
     continue: { apply: '追加到本章末尾' },
     polish: { apply: '替换本章正文' },
     review: { apply: '存进《当前进度》', confirm: { title: '把审稿意见存进《当前进度》？', text: '审稿意见不会改动正文，只会作为「AI 审稿意见」附在《当前进度》末尾，方便你对照修改。', ok: '存进《当前进度》' } },
@@ -169,7 +169,7 @@
     planning: { apply: '写进书稿档案', confirm: { title: '用这份策划案生成书稿档案？', text: '会把策划案写进《总纲与世界观》的「AI 策划案」，并把里面的人物关系、伏笔账本、故事时间线、分卷规划四张表分别填进《人物状态卡》《伏笔与时间线》《卷章规划》。对应表格原有的行会被替换，修改前会自动留历史快照。如果 AI 没有按表头输出这四张表，只会写进《总纲与世界观》。', ok: '写进书稿档案' } },
   };
   const REWRITE_LABELS = { expand: '扩写', compress: '压缩', rewrite: '改写', deai: '去 AI 腔', custom: '按要求改' };
-  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向', section: '改一节' };
+  const KIND_LABELS = { outline: '出细纲', continue: '续写', polish: '润色', review: '审稿', rewrite: '改写', planning: '策划案', inspiration: '灵感方向', section: '微调' };
 
   // ------------------------------------------------------------------
   // 书架
@@ -1492,7 +1492,7 @@
   }
 
   const NOTE_PLACEHOLDER_DEFAULT = '点一下展开写：比如节奏再快一点…（可不填）';
-  const NOTE_PLACEHOLDER_SECTION = '说说这一节要怎么改，例如：写得更残酷，补一条不能违背的规则';
+  const NOTE_PLACEHOLDER_SECTION = '说说想怎么改，例如：世界观写得更残酷一点，其它不要动';
 
   function setAsstKind(kind) {
     if (!ASSISTANT_COPY[kind]) return;
@@ -2135,7 +2135,7 @@
     const tx = $('#rewriteText');
     if (rw.kind === 'section') {
       const sec = rw.section || {};
-      if (tx) tx.textContent = `定点改写：《${sec.label || ''}》› ${sec.title || ''}（${fmt(rw.text.length)} 字）`;
+      if (tx) tx.textContent = `微调：《${sec.label || ''}》› ${sec.title || ''}（${fmt(rw.text.length)} 字）`;
     } else {
       const label = REWRITE_LABELS[rw.action] || '改写';
       if (tx) tx.textContent = `选区改写（${label}）：将替换选中的 ${fmt(rw.text.length)} 字`;
@@ -2256,7 +2256,7 @@
     startSlipRewrite(act);
   }
 
-  // ---------- 一句话改一节：指定档案小节定点改写 ----------
+  // ---------- 微调：指定档案小节定点改写 ----------
   /** 把 markdown 拆成「小节」：记录标题层级、标题文字、正文在 md 里的起止偏移。 */
   function parseMarkdownSections(md) {
     const text = String(md || '').replace(/\r\n?/g, '\n');
@@ -2330,8 +2330,8 @@
   const noteState = { timer: 0, seq: 0, hits: [] };
 
   /** 交代框下面那一行提示：
-   *  - 「改一节」任务：显示 / 选择要改的小节；
-   *  - 其它任务：如果交代里出现了某个小节名，只提示「可改用改一节」，不抢当前任务。 */
+   *  - 「微调」任务：显示 / 选择要改的小节；
+   *  - 其它任务：如果交代里出现了某个小节名，只提示「可改用微调」，不抢当前任务。 */
   async function refreshSectionHint() {
     const note = $('#extraNote');
     const hint = $('#secHint');
@@ -2354,11 +2354,11 @@
         }
       }
       const t = state.sectionTarget;
-      if (t) { txt.textContent = `将改：《${t.label}》› ${t.title}`; pick.textContent = '换一节…'; }
+      if (t) { txt.textContent = `将改：《${t.label}》› ${t.title}`; pick.textContent = '换一处…'; }
       else if (state.doc && !state.doc.is_chapter) {
-        txt.textContent = `未指定小节：按整份《${docLabelOf(state.doc.path)}》来改，改完先看对比`;
-        pick.textContent = '选一节…';
-      } else { txt.textContent = '还没选要改哪一节'; pick.textContent = '选一节…'; }
+        txt.textContent = `按整份《${docLabelOf(state.doc.path)}》来改，改完先看对比`;
+        pick.textContent = '指定范围…';
+      } else { txt.textContent = '还没选要改哪里'; pick.textContent = '指定范围…'; }
       return;
     }
     const text = note.value.trim();
@@ -2373,13 +2373,13 @@
     hint.classList.toggle('is-multi', hits.length > 1);
     if (hits.length === 1) txt.textContent = `识别到：《${hits[0].label}》› ${hits[0].title}`;
     else txt.textContent = `匹配到 ${hits.length} 节`;
-    pick.textContent = '改用「改一节」';
+    pick.textContent = '改用「微调」';
   }
 
-  /** 「改一节」要开跑前决定怎么改（不弹窗问用户）：
+  /** 「微调」要开跑前决定怎么改（不弹窗问用户）：
    *  - 交代里点到小节名 / 之前选过某一节 → 只改这一节；
    *  - 都没指定、当前就开着一份档案文档 → 按整份档案改（AI 输出后先给逐段对比再采纳）；
-   *  - 当前在章节上又没选节 → 提示先打开档案或点「选一节…」。 */
+   *  - 当前在章节上又没选节 → 提示先打开档案或点「指定范围…」。 */
   async function resolveSectionRunMode() {
     if (!state.sectionTarget) {
       const note = $('#extraNote');
@@ -2395,7 +2395,7 @@
       return ok ? 'section' : 'none';
     }
     if (state.doc && !state.doc.is_chapter) return 'docedit';
-    toast('「改一节」用在总纲 / 人物 / 伏笔这些档案上：先打开要改的档案；或点下面「选一节…」挑一节', { type: 'error' });
+    toast('「微调」用在总纲 / 人物 / 伏笔这些档案上：先打开要改的档案；或点下面「指定范围…」挑一部分', { type: 'error' });
     return 'none';
   }
 
@@ -2407,11 +2407,11 @@
       || (state.doc && !state.doc.is_chapter ? state.doc.path : '')
       || docs[0].path;
     const presetText = prefill.text || ($('#extraNote') && $('#extraNote').value.trim()) || '';
-    openModal(`<h2>改哪一节？</h2>
-      <p class="modal-lede">选一节来改：只把这一节交给 AI，也只写回这一节，其它内容程序保证不动。</p>
+    openModal(`<h2>改哪一部分？</h2>
+      <p class="modal-lede">选一部分来改：只把这一部分交给 AI，也只写回这一部分，其它内容程序保证不动。</p>
       <div class="form-field"><label for="secDocSel">哪份档案</label>
         <select id="secDocSel">${docs.map((d) => `<option value="${esc(d.path)}"${d.path === preferPath ? ' selected' : ''}>${esc(d.label)}</option>`).join('')}</select></div>
-      <div class="form-field"><label for="secSectionSel">哪一节</label>
+      <div class="form-field"><label for="secSectionSel">哪一部分</label>
         <select id="secSectionSel"></select></div>
       <div class="form-field"><label for="secAskInput">要怎么改</label>
         <textarea id="secAskInput" rows="3" maxlength="500" placeholder="比如：写得更残酷一点，再补一条不能违背的规则">${esc(presetText)}</textarea></div>
@@ -2426,7 +2426,7 @@
       let sections = [];
       const paintMeta = () => {
         const s = sections[Number(secSel.value)];
-        meta.textContent = s ? `这一节约 ${fmt(countWordsClient(s.text))} 字；只会改这一节` : '';
+        meta.textContent = s ? `这一部分约 ${fmt(countWordsClient(s.text))} 字；只会改这一部分` : '';
       };
       const load = async () => {
         secSel.innerHTML = '<option value="">读取中…</option>';
@@ -2442,7 +2442,7 @@
       secSel.addEventListener('change', paintMeta);
       root.querySelector('#secGoBtn').addEventListener('click', () => {
         const s = sections[Number(secSel.value)];
-        if (!s) { toast('先选一节', { type: 'error' }); return; }
+        if (!s) { toast('先选一部分', { type: 'error' }); return; }
         const ask = root.querySelector('#secAskInput').value.trim();
         if (!ask) { toast('先写一句要怎么改', { type: 'error' }); root.querySelector('#secAskInput').focus(); return; }
         closeModal();
@@ -2461,7 +2461,7 @@
       const secs = await getSectionsForDoc(hit.path);
       fresh = secs.find((x) => x.title === hit.title && x.level === hit.level) || null;
     } catch (e) { fresh = null; }
-    if (!fresh || !fresh.text) { toast('这一节现在是空的，先手写一点内容再让 AI 改', { type: 'error' }); return null; }
+    if (!fresh || !fresh.text) { toast('这一部分现在是空的，先手写一点内容再让 AI 改', { type: 'error' }); return null; }
     const label = fresh.label || docLabelOf(hit.path);
     state.sectionTarget = { path: fresh.path, label, title: fresh.title, level: fresh.level };
     state.rewrite = {
@@ -2492,7 +2492,7 @@
       state.lastPack = data;
       $('#packMeta').textContent = `包里装了：${data.sources.map((s) => s.label).join('、')}（约 ${fmt(data.chars)} 字）`;
       const ok = await copyText(data.pack);
-      toast(ok ? '这一节的改写写作包已复制：去 AI 里粘贴，再把结果贴回回复框' : '没能自动复制，请检查剪贴板权限', ok ? {} : { type: 'error' });
+      toast(ok ? '改写写作包已复制：去 AI 里粘贴，再把结果贴回回复框' : '没能自动复制，请检查剪贴板权限', ok ? {} : { type: 'error' });
     } catch (e) { toast(e.message, { type: 'error' }); clearRewrite(); }
   }
 
@@ -3142,9 +3142,9 @@
       const rw = state.rewrite;
       const isSection = rw.kind === 'section';
       const scopeText = isSection
-        ? `《${esc(rw.section.label || '')}》的「${esc(rw.section.title || '')}」这一节（${fmt(rw.text.length)} 字）`
+        ? `《${esc(rw.section.label || '')}》的「${esc(rw.section.title || '')}」这一部分（${fmt(rw.text.length)} 字）`
         : `正文里选中的 ${fmt(rw.text.length)} 字`;
-      openModal(`<h2>用 AI 的改写替换${isSection ? '这一节' : '选中的这段'}？</h2>
+      openModal(`<h2>用 AI 的改写替换${isSection ? '这一部分' : '选中的这段'}？</h2>
         <p class="modal-text">会把${scopeText}替换成「${esc(REWRITE_LABELS[rw.action] || '改写')}」后的文字。<br>原稿会自动留一份备份，替换后也可以点「撤销」。</p>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" data-close>先不用</button>
