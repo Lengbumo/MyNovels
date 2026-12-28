@@ -13,6 +13,11 @@ datas = [
     (str(ROOT / "prompts"), "prompts"),
 ]
 
+# CI 打包时会写入 build_meta.json（含 GitHub 仓库名，用于「检查更新」）；本地没有就不带
+_meta = ROOT / "build_meta.json"
+if _meta.is_file():
+    datas.append((str(_meta), "."))
+
 a = Analysis(
     [str(ROOT / "desktop.py")],
     pathex=[str(ROOT)],

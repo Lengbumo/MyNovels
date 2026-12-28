@@ -13,3 +13,4 @@ __pycache__/
 .venv-build/
 build/
 dist/
+build_meta.json

@@ -5106,28 +5106,60 @@
     }, { className: 'modal-card-feedback', focusFirst: false });
   }
 
+  /** 用系统默认浏览器打开外链（打包版走本地接口；浏览器直跑则回退 window.open）。 */
+  async function openExternalUrl(url) {
+    if (!url) return;
+    try { await api('/api/open-url', { method: 'POST', body: { url } }); return; }
+    catch (e) { /* 回退到浏览器打开 */ }
+    try {
+      const w = window.open(url, '_blank', 'noopener');
+      if (!w) toast('浏览器拦截了新窗口，可以点「复制下载地址」手动打开', { type: 'error' });
+    } catch (err) { toast('没能打开浏览器，请复制下载地址手动打开', { type: 'error' }); }
+  }
+
+  /** 启动时悄悄查一次更新：有新版就把顶栏的更新图标点亮。 */
+  async function refreshUpdateBadge() {
+    const btn = $('#updateBtn');
+    if (!btn) return;
+    try {
+      const data = await api('/api/update-check');
+      const has = !!(data.enabled && !data.error && data.has_update);
+      btn.classList.toggle('has-update', has);
+      btn.title = has ? `发现新版本 v${data.latest}（当前 v${data.current}），点这里查看` : '检查更新';
+    } catch (e) { /* 静默忽略 */ }
+  }
+
   async function checkUpdate() {
     let data;
     try { data = await api('/api/update-check'); }
     catch (e) { toast(e.message, { type: 'error' }); return; }
+    const ub = $('#updateBtn');
+    if (ub) {
+      const has = !!(data.enabled && !data.error && data.has_update);
+      ub.classList.toggle('has-update', has);
+    }
     let body;
     if (!data.enabled) {
-      body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。这个版本还没有配置更新地址（正式发布版会配置好），请到发布页或用户群看有没有新版本。</p>`;
+      body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。这个版本没有配置更新地址（正式发布版会通过 GitHub 发布页检查新版本）。</p>`;
     } else if (data.error) {
       body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。${esc(data.error)}<br>可以稍后再试，或直接到发布页看看。</p>`;
     } else if (data.has_update) {
       body = `<p class="modal-text">发现新版本 <b>v${esc(data.latest)}</b>（当前 v${esc(data.current)}）。</p>
         ${data.notes ? `<pre class="update-notes">${esc(data.notes)}</pre>` : ''}
-        ${data.url ? `<p class="update-url">下载地址：<code id="updateUrlText">${esc(data.url)}</code></p>` : ''}`;
+        ${data.url ? `<p class="update-url">下载地址：<code id="updateUrlText">${esc(data.url)}</code></p>` : ''}
+        <p class="hint">下载后解压，把旧的「墨案」替换掉就行；书稿存在文档目录里，不会丢。</p>`;
     } else {
       body = `<p class="modal-text">当前已经是最新版本 <b>v${esc(data.current)}</b>。</p>`;
     }
-    const canCopy = data.enabled && !data.error && data.has_update && data.url;
+    const canGo = data.enabled && !data.error && data.has_update && data.url;
     openModal(`<h2>检查更新</h2>${body}
       <div class="modal-actions">
-        ${canCopy ? '<button type="button" class="btn btn-ghost btn-sm" id="updateCopyBtn">复制下载地址</button>' : ''}
-        <button type="button" class="btn btn-primary" data-close>关闭</button>
+        ${canGo ? '<button type="button" class="btn btn-ghost btn-sm" id="updateCopyBtn">复制下载地址</button>' : ''}
+        ${canGo ? '<button type="button" class="btn btn-primary" id="updateOpenBtn"><svg class="icon"><use href="#i-update"/></svg>下载新版本</button>' : ''}
+        <button type="button" class="btn ${canGo ? 'btn-ghost' : 'btn-primary'}" data-close>关闭</button>
       </div>`, (root) => {
+      const openBtn = root.querySelector('#updateOpenBtn');
+      if (openBtn) openBtn.addEventListener('click', () => openExternalUrl(data.page_url || data.url));
       const btn = root.querySelector('#updateCopyBtn');
       if (btn) btn.addEventListener('click', async () => {
         try { await copyText(data.url); toast('已复制下载地址，去浏览器打开下载新版本'); }
@@ -5239,6 +5271,8 @@
   function bindEvents() {
     $('#brandBtn').addEventListener('click', () => { if (state.view === 'workspace') goShelf(); });
     $('#themeBtn').addEventListener('click', cycleTheme);
+    const updateBtnEl = $('#updateBtn');
+    if (updateBtnEl) updateBtnEl.addEventListener('click', checkUpdate);
     $('#helpBtn').addEventListener('click', showHelp);
     $('#assistantBtn').addEventListener('click', toggleAssistant);
     $('#asstClose').addEventListener('click', closeAssistant);
@@ -5448,6 +5482,7 @@
       renderShelf();
       applyAssistantOpen();
       applySidebarOpen();
+      refreshUpdateBadge();
       let last = null;
       let onboarded = null;
       try { last = localStorage.getItem('mn-last-book'); onboarded = localStorage.getItem('mn-onboarded'); } catch (e) {}

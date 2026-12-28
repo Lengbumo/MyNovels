@@ -203,31 +203,105 @@ def _version_tuple(v):
     return tuple(nums)
 
 
-def check_update():
-    """检查更新：读取环境变量 MYNOVELS_UPDATE_URL 指向的 JSON；未配置时 enabled=False。"""
-    url = (os.environ.get("MYNOVELS_UPDATE_URL") or "").strip()
-    base = {"enabled": False, "current": APP_VERSION}
-    if not url:
-        return base
-    if not url.lower().startswith(("http://", "https://")):
-        return {"enabled": False, "current": APP_VERSION, "error": "MYNOVELS_UPDATE_URL 格式不正确"}
+def _build_meta():
+    """CI 打包时写入的 build_meta.json（含 repo: owner/name）；源码直跑没有这个文件就返回空。"""
+    candidates = []
     try:
-        data = _fetch_update_json(url)
+        if getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", None):
+            candidates.append(Path(sys._MEIPASS) / "build_meta.json")
+    except Exception:  # noqa: BLE001
+        pass
+    candidates.append(Path(__file__).resolve().parent / "build_meta.json")
+    for path in candidates:
+        try:
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:  # noqa: BLE001
+            continue
+    return {}
+
+
+def _update_source():
+    """更新源：优先 MYNOVELS_UPDATE_URL（JSON）；否则用 GitHub 仓库（打包时写入 build_meta.json）。"""
+    url = (os.environ.get("MYNOVELS_UPDATE_URL") or "").strip()
+    if url:
+        return "json", url
+    repo = (os.environ.get("MYNOVELS_UPDATE_REPO") or "").strip() or str(_build_meta().get("repo") or "").strip()
+    if repo:
+        return "github", repo
+    return None, None
+
+
+def _fetch_github_release(repo):
+    """读取 GitHub Releases 最新一版（公开仓库无需 token）。"""
+    url = "https://api.github.com/repos/%s/releases/latest" % repo
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "mokean-desktop",
+    })
+    with urllib.request.urlopen(req, timeout=UPDATE_CHECK_TIMEOUT) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def check_update():
+    """检查更新：MYNOVELS_UPDATE_URL 的 JSON，或者打包时写入的 GitHub 仓库 Releases。"""
+    current = APP_VERSION
+    kind, src = _update_source()
+    base = {"enabled": False, "current": current}
+    if not kind:
+        return base
+    if kind == "json":
+        if not src.lower().startswith(("http://", "https://")):
+            return {"enabled": False, "current": current, "error": "MYNOVELS_UPDATE_URL 格式不正确"}
+        try:
+            data = _fetch_update_json(src)
+        except Exception as exc:  # noqa: BLE001
+            return {"enabled": True, "current": current, "latest": "", "has_update": False,
+                    "error": "检查更新失败：" + str(exc)[:120]}
+        if not isinstance(data, dict):
+            return {"enabled": True, "current": current, "latest": "", "has_update": False,
+                    "error": "更新信息格式不正确"}
+        latest = str(data.get("version") or "").strip()[:40]
+        has_update = bool(latest) and _version_tuple(latest) > _version_tuple(current)
+        return {
+            "enabled": True,
+            "current": current,
+            "latest": latest,
+            "has_update": has_update,
+            "url": str(data.get("url") or "")[:500],
+            "notes": str(data.get("notes") or "")[:2000],
+        }
+    # GitHub Releases
+    try:
+        rel = _fetch_github_release(src)
     except Exception as exc:  # noqa: BLE001
-        return {"enabled": True, "current": APP_VERSION, "latest": "", "has_update": False,
+        return {"enabled": True, "current": current, "latest": "", "has_update": False,
                 "error": "检查更新失败：" + str(exc)[:120]}
-    if not isinstance(data, dict):
-        return {"enabled": True, "current": APP_VERSION, "latest": "", "has_update": False,
+    if not isinstance(rel, dict):
+        return {"enabled": True, "current": current, "latest": "", "has_update": False,
                 "error": "更新信息格式不正确"}
-    latest = str(data.get("version") or "").strip()[:40]
-    has_update = bool(latest) and _version_tuple(latest) > _version_tuple(APP_VERSION)
+    latest = str(rel.get("tag_name") or "").strip().lstrip("vV")[:40]
+    has_update = bool(latest) and _version_tuple(latest) > _version_tuple(current)
+    page_url = str(rel.get("html_url") or "").strip()[:500]
+    url = page_url
+    plat = "windows" if sys.platform.startswith("win") else ("macos" if sys.platform == "darwin" else "")
+    if plat:
+        for asset in (rel.get("assets") or []):
+            if not isinstance(asset, dict):
+                continue
+            if plat in str(asset.get("name") or "").lower() and asset.get("browser_download_url"):
+                url = str(asset["browser_download_url"])[:500]
+                break
     return {
         "enabled": True,
-        "current": APP_VERSION,
+        "current": current,
         "latest": latest,
         "has_update": has_update,
-        "url": str(data.get("url") or "")[:500],
-        "notes": str(data.get("notes") or "")[:2000],
+        "url": url,
+        "page_url": page_url,
+        "notes": str(rel.get("body") or "")[:2000],
     }
 
 
@@ -560,6 +634,17 @@ class Handler(BaseHTTPRequestHandler):
             p = core.get_book_path(target) if target else core.LIB_DIR
             core.ensure_dirs()
             reveal_path(p)
+            return self._json({"ok": True})
+        if len(parts) == 2 and parts[1] == "open-url" and method == "POST":
+            data = self._read_json()
+            target_url = str(data.get("url") or "").strip()
+            if not target_url.lower().startswith(("http://", "https://")):
+                raise core.UserError("链接不正确")
+            try:
+                import webbrowser
+                webbrowser.open(target_url)
+            except Exception as exc:  # noqa: BLE001
+                raise core.UserError("没能打开浏览器：" + str(exc)[:80])
             return self._json({"ok": True})
         if len(parts) == 2 and parts[1] == "shutdown" and method == "POST":
             self._json({"ok": True})
