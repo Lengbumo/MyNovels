@@ -37,10 +37,10 @@ jobs:
         include:
           - os: windows-latest
             artifact: mokean-windows
-            zip_name: 墨案-windows.zip
+            zip_name: mokean-windows.zip
           - os: macos-latest
             artifact: mokean-macos
-            zip_name: 墨案-macos.zip
+            zip_name: mokean-macos.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -114,10 +114,21 @@ jobs:
           TAG: ${{ steps.rel.outputs.tag }}
         run: |
           ls -la release
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" release/*.zip --repo "$GITHUB_REPOSITORY" --clobber
-          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" release/*.zip --repo "$GITHUB_REPOSITORY" --title "墨案 $TAG" --generate-notes
-          else
-            gh release create "$TAG" release/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "墨案 $TAG" --generate-notes
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "墨案 $TAG" --generate-notes
+            else
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "墨案 $TAG" --generate-notes
+            fi
           fi
+          # 删掉 Release 里不属于本次产物的旧 zip 资产（避免残留旧命名的包）
+          for name in $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'); do
+            case "$name" in
+              *.zip)
+                if [ ! -f "release/$name" ]; then
+                  gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
+                fi
+                ;;
+            esac
+          done
+          gh release upload "$TAG" release/*.zip --repo "$GITHUB_REPOSITORY" --clobber
