@@ -5155,7 +5155,7 @@
     openModal(`<h2>检查更新</h2>${body}
       <div class="modal-actions">
         ${canGo ? '<button type="button" class="btn btn-ghost btn-sm" id="updateCopyBtn">复制下载地址</button>' : ''}
-        ${canGo ? '<button type="button" class="btn btn-primary" id="updateOpenBtn"><svg class="icon"><use href="#i-update"/></svg>下载新版本</button>' : ''}
+        ${canGo ? '<button type="button" class="btn btn-primary" id="updateOpenBtn"><svg class="icon"><use href="#i-download"/></svg>下载新版本</button>' : ''}
         <button type="button" class="btn ${canGo ? 'btn-ghost' : 'btn-primary'}" data-close>关闭</button>
       </div>`, (root) => {
       const openBtn = root.querySelector('#updateOpenBtn');
