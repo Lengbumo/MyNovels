@@ -234,9 +234,39 @@ def _update_source():
     return None, None
 
 
-def _fetch_github_release(repo):
-    """读取 GitHub Releases 最新一版（公开仓库无需 token）。"""
-    url = "https://api.github.com/repos/%s/releases/latest" % repo
+# GitHub 加速镜像前缀（把完整 URL 拼在前缀后面：https://gh-proxy.com/https://api.github.com/...）
+# 直连 api.github.com 失败时会自动按顺序换这些镜像再试；可用 MYNOVELS_UPDATE_MIRROR 追加（逗号分隔的前缀或含 {url} 的模板）
+GH_PROXY_PREFIXES = ("https://gh-proxy.com/",)
+
+
+def _with_mirror_prefix(prefix, url):
+    prefix = (prefix or "").strip()
+    if not prefix:
+        return ""
+    if "{url}" in prefix:
+        return prefix.replace("{url}", url)
+    return prefix.rstrip("/") + "/" + url
+
+
+def _github_release_urls(repo):
+    """GitHub Releases 的候选地址：直连 api.github.com → 自定义镜像 → 内置加速镜像。"""
+    api = "https://api.github.com/repos/%s/releases/latest" % repo
+    urls = [api]
+    extra = (os.environ.get("MYNOVELS_UPDATE_MIRROR") or "").strip()
+    if extra:
+        for part in extra.split(","):
+            candidate = _with_mirror_prefix(part, api)
+            if candidate and candidate not in urls:
+                urls.append(candidate)
+    for prefix in GH_PROXY_PREFIXES:
+        candidate = _with_mirror_prefix(prefix, api)
+        if candidate not in urls:
+            urls.append(candidate)
+    return urls
+
+
+def _fetch_github_release(url):
+    """读取 GitHub Releases 最新一版（url 可以是直连地址，也可以是加速镜像的完整地址）。"""
     req = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": "mokean-desktop",
@@ -273,15 +303,21 @@ def check_update():
             "url": str(data.get("url") or "")[:500],
             "notes": str(data.get("notes") or "")[:2000],
         }
-    # GitHub Releases
-    try:
-        rel = _fetch_github_release(src)
-    except Exception as exc:  # noqa: BLE001
-        return {"enabled": True, "current": current, "latest": "", "has_update": False,
-                "error": "检查更新失败：" + str(exc)[:120]}
+    # GitHub Releases：直连失败就自动换加速镜像再试
+    rel = None
+    last_err = None
+    for candidate in _github_release_urls(src):
+        try:
+            rel = _fetch_github_release(candidate)
+            if isinstance(rel, dict):
+                break
+            rel = None
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
     if not isinstance(rel, dict):
+        msg = str(last_err)[:120] if last_err is not None else "更新信息格式不正确"
         return {"enabled": True, "current": current, "latest": "", "has_update": False,
-                "error": "更新信息格式不正确"}
+                "error": "检查更新失败：" + msg}
     latest = str(rel.get("tag_name") or "").strip().lstrip("vV")[:40]
     has_update = bool(latest) and _version_tuple(latest) > _version_tuple(current)
     page_url = str(rel.get("html_url") or "").strip()[:500]
@@ -294,12 +330,16 @@ def check_update():
             if plat in str(asset.get("name") or "").lower() and asset.get("browser_download_url"):
                 url = str(asset["browser_download_url"])[:500]
                 break
+    url_mirror = ""
+    if url.startswith("https://github.com/"):
+        url_mirror = _with_mirror_prefix(GH_PROXY_PREFIXES[0], url)
     return {
         "enabled": True,
         "current": current,
         "latest": latest,
         "has_update": has_update,
         "url": url,
+        "url_mirror": url_mirror,
         "page_url": page_url,
         "notes": str(rel.get("body") or "")[:2000],
     }

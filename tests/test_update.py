@@ -34,7 +34,8 @@ class UpdateCheckTests(unittest.TestCase):
         with patch.dict(os.environ, {"MYNOVELS_UPDATE_REPO": "acme/MyNovels"}), \
              patch.object(appmod, "_fetch_github_release", return_value=fake) as m:
             res = appmod.check_update()
-        m.assert_called_once_with("acme/MyNovels")
+        self.assertEqual(m.call_count, 1)
+        self.assertTrue(m.call_args[0][0].endswith("/repos/acme/MyNovels/releases/latest"))
         self.assertTrue(res["enabled"])
         self.assertTrue(res["has_update"])
         self.assertEqual(res["latest"], "9.9.9")
@@ -49,7 +50,8 @@ class UpdateCheckTests(unittest.TestCase):
              patch.object(appmod, "_build_meta", return_value={"repo": "acme/MyNovels"}), \
              patch.object(appmod, "_fetch_github_release", return_value=fake) as m:
             res = appmod.check_update()
-        m.assert_called_once_with("acme/MyNovels")
+        self.assertEqual(m.call_count, 1)
+        self.assertTrue(m.call_args[0][0].endswith("/repos/acme/MyNovels/releases/latest"))
         self.assertFalse(res["has_update"])
 
     def test_github_network_error_returns_error(self):
@@ -59,6 +61,42 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertTrue(res["enabled"])
         self.assertIn("检查更新失败", res["error"])
         self.assertFalse(res["has_update"])
+
+    def test_github_falls_back_to_mirror(self):
+        fake = {
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/acme/MyNovels/releases/tag/v9.9.9",
+            "assets": [],
+        }
+        calls = []
+
+        def side(url):
+            calls.append(url)
+            if len(calls) == 1:
+                raise OSError("blocked")
+            return fake
+
+        with patch.dict(os.environ, {"MYNOVELS_UPDATE_REPO": "acme/MyNovels"}), \
+             patch.object(appmod, "_fetch_github_release", side_effect=side):
+            res = appmod.check_update()
+        self.assertTrue(res["has_update"])
+        self.assertEqual(calls[0], "https://api.github.com/repos/acme/MyNovels/releases/latest")
+        self.assertTrue(calls[1].startswith("https://gh-proxy.com/https://api.github.com/"))
+        self.assertTrue(res["url_mirror"].startswith("https://gh-proxy.com/https://github.com/"))
+
+    def test_update_mirror_env_is_used(self):
+        calls = []
+
+        def side(url):
+            calls.append(url)
+            raise OSError("x")
+
+        env = {"MYNOVELS_UPDATE_REPO": "acme/MyNovels",
+               "MYNOVELS_UPDATE_MIRROR": "https://my.mirror/{url}"}
+        with patch.dict(os.environ, env), \
+             patch.object(appmod, "_fetch_github_release", side_effect=side):
+            appmod.check_update()
+        self.assertIn("https://my.mirror/https://api.github.com/repos/acme/MyNovels/releases/latest", calls)
 
     def test_newer_version_detected(self):
         fake = {"version": "9.9.9", "url": "https://example.com/download", "notes": "修复了一些问题"}

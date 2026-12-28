@@ -5155,11 +5155,14 @@
     openModal(`<h2>检查更新</h2>${body}
       <div class="modal-actions">
         ${canGo ? '<button type="button" class="btn btn-ghost btn-sm" id="updateCopyBtn">复制下载地址</button>' : ''}
+        ${canGo && data.url_mirror ? '<button type="button" class="btn btn-ghost btn-sm" id="updateMirrorBtn" title="走 gh-proxy 加速镜像下载（国内网络更快）">加速下载</button>' : ''}
         ${canGo ? '<button type="button" class="btn btn-primary" id="updateOpenBtn"><svg class="icon"><use href="#i-download"/></svg>下载新版本</button>' : ''}
         <button type="button" class="btn ${canGo ? 'btn-ghost' : 'btn-primary'}" data-close>关闭</button>
       </div>`, (root) => {
       const openBtn = root.querySelector('#updateOpenBtn');
       if (openBtn) openBtn.addEventListener('click', () => openExternalUrl(data.page_url || data.url));
+      const mirrorBtn = root.querySelector('#updateMirrorBtn');
+      if (mirrorBtn) mirrorBtn.addEventListener('click', () => openExternalUrl(data.url_mirror));
       const btn = root.querySelector('#updateCopyBtn');
       if (btn) btn.addEventListener('click', async () => {
         try { await copyText(data.url); toast('已复制下载地址，去浏览器打开下载新版本'); }
