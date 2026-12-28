@@ -135,17 +135,6 @@
       <button class="icon-btn icon-btn-sm" id="asstClose" title="收起写作助手"><svg class="icon"><use href="#i-close"/></svg></button>
     </div>
     <div class="asst-body">
-      <div class="cmd-box" id="cmdBox">
-        <div class="cmd-head">
-          <span class="cmd-title"><svg class="icon"><use href="#i-spark"/></svg>一句话改一节</span>
-          <button type="button" class="link-btn cmd-pick" id="cmdPickBtn" title="不靠这句话识别，自己挑档案和小节">自己选范围…</button>
-        </div>
-        <textarea id="cmdInput" class="cmd-input" rows="1" spellcheck="false" aria-label="告诉 AI 要改哪一节、怎么改" placeholder="把《总纲与世界观》的「世界观与底层规则」改得更残酷，其他不要动"></textarea>
-        <div class="cmd-foot">
-          <span class="cmd-target" id="cmdTarget" hidden></span>
-          <button type="button" class="btn btn-primary btn-sm" id="cmdGoBtn">改这节</button>
-        </div>
-      </div>
       <div class="seg seg-4" role="tablist" aria-label="选择要 AI 帮你做什么">
         <button type="button" role="tab" data-kind="outline" class="on">出细纲</button>
         <button type="button" role="tab" data-kind="continue">续写</button>
@@ -169,8 +158,12 @@
       <div class="step">
         <span class="step-num">1</span>
         <div class="step-body">
-          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…（可不填）"></textarea>
-          <div class="snippet-row"><button type="button" class="link-btn snippet-btn" id="snippetsBtn">常用指令模板…</button><button type="button" class="link-btn snippet-btn" id="taskTplBtn" title="任务类型 + 固定提示词，一键套用">我的任务模板…</button></div>
+          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…；也可以直接写「把《总纲与世界观》的「世界观与底层规则」改得更残酷，其他不要动」"></textarea>
+          <div class="sec-hint" id="secHint" hidden>
+            <span class="sec-hint-text" id="secHintText"></span>
+            <button type="button" class="link-btn" id="secHintPick">自己选范围…</button>
+          </div>
+          <div class="snippet-row"><button type="button" class="link-btn snippet-btn" id="snippetsBtn">常用指令模板…</button><button type="button" class="link-btn snippet-btn" id="taskTplBtn" title="任务类型 + 固定提示词，一键套用">我的任务模板…</button><button type="button" class="link-btn snippet-btn" id="secPickBtn" title="挑一份档案里的小节，只改这一节，其它不动">改某一节…</button></div>
           <button type="button" class="btn btn-primary btn-block" id="copyPackBtn"><svg class="icon"><use href="#i-copy"/></svg>复制写作包</button>
           <p class="hint">去你常用的 AI 粘贴发送</p>
           <p class="pack-meta" id="packMeta"></p>

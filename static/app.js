@@ -1904,6 +1904,10 @@
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>正在整理写作包…';
     try {
+      if (!rewritePending()) {
+        const picked = await prepareSectionFromNote();
+        if (picked === 'picked' || picked === 'failed') return;
+      }
       const rwPayload = currentRewritePayload($('#extraNote').value, null);
       let data;
       if (rwPayload) {
@@ -2308,53 +2312,48 @@
     return hits;
   }
 
-  const cmdState = { timer: 0, seq: 0, hits: [] };
+  const noteState = { timer: 0, seq: 0, hits: [] };
 
-  function growCmdInput() {
-    const el = $('#cmdInput');
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(Math.max(el.scrollHeight, 34), 120) + 'px';
-  }
-
-  async function updateCmdTarget() {
-    const input = $('#cmdInput');
-    const el = $('#cmdTarget');
-    if (!input || !el) return;
-    const text = input.value.trim();
-    if (!text) { el.hidden = true; el.textContent = ''; cmdState.hits = []; return; }
-    const seq = ++cmdState.seq;
+  /** 交代框里如果写了某个小节的名字，就在框下面提示「将改哪一节」。 */
+  async function refreshNoteHint() {
+    const note = $('#extraNote');
+    const hint = $('#secHint');
+    const txt = $('#secHintText');
+    if (!note || !hint || !txt) return;
+    const text = note.value.trim();
+    if (!text || rewritePending()) { hint.hidden = true; noteState.hits = []; return; }
+    const seq = ++noteState.seq;
     let hits = [];
     try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
-    if (seq !== cmdState.seq) return;
-    cmdState.hits = hits;
-    el.hidden = false;
-    el.classList.remove('is-hit', 'is-miss', 'is-multi');
+    if (seq !== noteState.seq) return;
+    noteState.hits = hits;
+    if (!hits.length) { hint.hidden = true; return; }
+    hint.hidden = false;
+    hint.classList.toggle('is-multi', hits.length > 1);
     if (hits.length === 1) {
       const h = hits[0];
-      el.classList.add('is-hit');
-      el.textContent = `将改：《${h.label}》› ${h.title}（${fmt(countWordsClient(h.text))} 字）`;
-    } else if (hits.length > 1) {
-      el.classList.add('is-multi');
-      const names = hits.slice(0, 2).map((h) => `《${h.label}》${h.title}`).join('、');
-      el.textContent = `匹配到 ${hits.length} 节（${names}…），点「改这节」再选一下`;
+      txt.textContent = `将改：《${h.label}》› ${h.title}（${fmt(countWordsClient(h.text))} 字）`;
+      const pick = $('#secHintPick');
+      if (pick) pick.textContent = '换一节…';
     } else {
-      el.classList.add('is-miss');
-      el.textContent = '没认出是哪一节——点「自己选范围…」直接选';
+      const names = hits.slice(0, 2).map((h) => `《${h.label}》${h.title}`).join('、');
+      txt.textContent = `匹配到 ${hits.length} 节（${names}…）`;
+      const pick = $('#secHintPick');
+      if (pick) pick.textContent = '选一节…';
     }
   }
 
-  async function runCmd() {
-    const input = $('#cmdInput');
-    if (!input) return;
-    const text = input.value.trim();
-    if (!text) { toast('先写一句要改什么，比如：把《总纲与世界观》的「世界观与底层规则」改得更残酷', { type: 'error' }); input.focus(); return; }
-    if (state.assistant.busy) { toast('AI 还在写，稍等一下', { type: 'error' }); return; }
+  /** 交代框里的一句话如果指向某一节：准备定点改写的上下文（只改这一节）。 */
+  async function prepareSectionFromNote() {
+    const note = $('#extraNote');
+    const text = note ? note.value.trim() : '';
+    if (!text) return 'none';
     let hits = [];
     try { hits = await resolveSectionHits(text); } catch (e) { hits = []; }
-    cmdState.hits = hits;
-    if (hits.length === 1) { startSectionRewrite(hits[0], text); return; }
-    openSectionPicker({ text, hits });
+    if (!hits.length) return 'none';
+    if (hits.length > 1) { openSectionPicker({ text, hits }); return 'picked'; }
+    const ok = await prepareSectionRewrite(hits[0]);
+    return ok ? 'section' : 'failed';
   }
 
   function openSectionPicker(prefill = {}) {
@@ -2364,7 +2363,7 @@
     const preferPath = (prefill.hits && prefill.hits[0] && prefill.hits[0].path)
       || (state.doc && !state.doc.is_chapter ? state.doc.path : '')
       || docs[0].path;
-    const presetText = prefill.text || ($('#cmdInput') && $('#cmdInput').value.trim()) || '';
+    const presetText = prefill.text || ($('#extraNote') && $('#extraNote').value.trim()) || '';
     openModal(`<h2>改哪一节？</h2>
       <p class="modal-lede">选一节来改：只把这一节交给 AI，也只写回这一节，其它内容程序保证不动。</p>
       <div class="form-field"><label for="secDocSel">哪份档案</label>
@@ -2410,27 +2409,33 @@
     });
   }
 
-  /** 定点改写：把某一节交给 AI 改写，写回时只换这一节（锚点=这一节在 markdown 里的起止位置）。 */
-  async function startSectionRewrite(hit, instruction) {
-    if (!state.book || !hit) return;
-    if (state.assistant.busy) { toast('AI 还在写，稍等一下', { type: 'error' }); return; }
-    if (state.doc && state.dirty) { const ok = await saveNow(); if (!ok) return; }
+  /** 准备「定点改写」的上下文：校验这一节还在、算准它在文档里的起止位置。 */
+  async function prepareSectionRewrite(hit) {
+    if (!state.book || !hit) return null;
+    if (state.doc && state.dirty) { const ok = await saveNow(); if (!ok) return null; }
     let fresh = null;
     try {
       const secs = await getSectionsForDoc(hit.path);
       fresh = secs.find((x) => x.title === hit.title && x.level === hit.level) || null;
     } catch (e) { fresh = null; }
-    if (!fresh || !fresh.text) { toast('这一节现在是空的，先手写一点内容再让 AI 改', { type: 'error' }); return; }
+    if (!fresh || !fresh.text) { toast('这一节现在是空的，先手写一点内容再让 AI 改', { type: 'error' }); return null; }
     state.rewrite = {
       path: hit.path, text: fresh.text, action: 'custom', kind: 'section',
       anchor: { start: fresh.start, end: fresh.end },
       section: { title: fresh.title, label: fresh.label || docLabelOf(hit.path) },
     };
     updateRewriteNotice();
-    const input = $('#cmdInput');
-    if (input) { input.value = ''; growCmdInput(); }
-    const tgt = $('#cmdTarget');
-    if (tgt) { tgt.hidden = true; tgt.textContent = ''; }
+    const hint = $('#secHint');
+    if (hint) hint.hidden = true;
+    return fresh;
+  }
+
+  /** 选择器里点了「开始改」：准备好后直接开跑（AI 手记 或 复制写作包）。 */
+  async function startSectionRewrite(hit, instruction) {
+    if (!state.book || !hit) return;
+    if (state.assistant.busy) { toast('AI 还在写，稍等一下', { type: 'error' }); return; }
+    const fresh = await prepareSectionRewrite(hit);
+    if (!fresh) return;
     const provider = currentAiProvider();
     const payload = {
       kind: 'rewrite', path: hit.path, extra: instruction || '',
@@ -3034,6 +3039,7 @@
       const data = await api(`/api/books/${encodeURIComponent(state.book.name)}/apply`, { method: 'POST', body });
       const res = data.result;
       state.book = data.book;
+      state.sectionCache = new Map();
       state.lastApply = { path: res.path, prev_text: res.prev_text, version: res.version, filled: res.filled || [] };
 
       if (state.doc && res.path === state.doc.path) {
@@ -3599,6 +3605,10 @@
       showAiConfig('api');
       return;
     }
+    if (!rewritePending()) {
+      const picked = await prepareSectionFromNote();
+      if (picked === 'picked' || picked === 'failed') return;
+    }
     const rwPayload = currentRewritePayload($('#extraNote').value, provider);
     if (rwPayload) {
       if (state.dirty) await saveNow();
@@ -3643,6 +3653,7 @@
         body: { path: la.path, text: la.prev_text, base_version: la.version },
       });
       state.lastApply = null;
+      state.sectionCache = new Map();
       if (state.doc && state.doc.path === data.doc.path) {
         state.doc = data.doc; state.dirty = false;
         showDocContent(state.doc);
@@ -5295,24 +5306,23 @@
     $('#applyBtn').addEventListener('click', onApplyReply);
     $('#runAiBtn').addEventListener('click', onRunLocalAI);
     $('#rewriteCancel').addEventListener('click', clearRewrite);
-    const cmdInput = $('#cmdInput');
-    if (cmdInput) {
-      cmdInput.addEventListener('input', () => {
-        growCmdInput();
-        clearTimeout(cmdState.timer);
-        cmdState.timer = setTimeout(updateCmdTarget, 260);
-      });
-      cmdInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-          e.preventDefault();
-          runCmd();
-        }
+    const extraNoteEl = $('#extraNote');
+    if (extraNoteEl) {
+      extraNoteEl.addEventListener('input', () => {
+        clearTimeout(noteState.timer);
+        noteState.timer = setTimeout(refreshNoteHint, 260);
       });
     }
-    const cmdGo = $('#cmdGoBtn');
-    if (cmdGo) cmdGo.addEventListener('click', runCmd);
-    const cmdPick = $('#cmdPickBtn');
-    if (cmdPick) cmdPick.addEventListener('click', () => openSectionPicker({}));
+    const secHintPick = $('#secHintPick');
+    if (secHintPick) secHintPick.addEventListener('click', () => {
+      const noteEl = $('#extraNote');
+      openSectionPicker({ text: noteEl ? noteEl.value.trim() : '', hits: noteState.hits.slice() });
+    });
+    const secPickBtn = $('#secPickBtn');
+    if (secPickBtn) secPickBtn.addEventListener('click', () => {
+      const noteEl = $('#extraNote');
+      openSectionPicker({ text: noteEl ? noteEl.value.trim() : '' });
+    });
     $('#taskLogBtn').addEventListener('click', showTaskLog);
     $('#snippetsBtn').addEventListener('click', showSnippets);
     const taskTplBtn = $('#taskTplBtn');
