@@ -94,6 +94,29 @@ class SearchCoreTests(SearchTestBase):
         with self.assertRaises(core.UserError):
             core.replace_in_book(self.book, "", "x")
 
+    def test_search_match_has_col(self):
+        res = core.search_book(self.book, "老宅", scope="chapters")
+        m = res["matches"][0]
+        doc = core.read_doc(self.book, m["path"])
+        line_text = core.strip_frontmatter(doc["text"])[1].splitlines()[m["line"] - 1]
+        self.assertIn("col", m)
+        self.assertEqual(line_text[m["col"]:m["col"] + len("老宅")], "老宅")
+
+    def test_replace_one_replaces_only_selected_occurrence(self):
+        res = core.search_book(self.book, "tavern", scope="chapters")
+        m = next(x for x in res["matches"] if x["count"] == 2)
+        out = core.replace_one_in_book(self.book, "tavern", "BAR", m["path"], m["line"], m["col"])
+        self.assertEqual(out["replaced"], 1)
+        self.assertEqual(out["col"], 0)
+        body = core.strip_frontmatter(core.read_doc(self.book, m["path"])["text"])[1]
+        target_line = body.splitlines()[m["line"] - 1]
+        self.assertTrue(target_line.startswith("BAR"))
+        self.assertIn("tavern", target_line)
+        self.assertIn("TAVERN", out["prev_text"])
+        # 行号/列对不上时明确报错，不误改
+        with self.assertRaises(core.UserError):
+            core.replace_one_in_book(self.book, "tavern", "BAR", m["path"], m["line"] + 100, 0)
+
 
 class SearchApiTests(SearchTestBase):
     def setUp(self):
@@ -117,6 +140,23 @@ class SearchApiTests(SearchTestBase):
 
     def url(self, path):
         return f"http://127.0.0.1:{self.port}{path}"
+
+    def test_replace_one_api(self):
+        res = core.search_book(self.book, "tavern", scope="chapters")
+        m = next(x for x in res["matches"] if x["count"] == 2)
+        q = urllib.parse.quote(self.book)
+        req = urllib.request.Request(
+            self.url(f"/api/books/{q}/replace-one"),
+            data=json.dumps({
+                "query": "tavern", "replacement": "BAR",
+                "path": m["path"], "line": m["line"], "col": m["col"],
+            }).encode("utf-8"),
+            method="POST", headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(data["result"]["replaced"], 1)
+        self.assertIn("BAR", core.read_doc(self.book, m["path"])["text"])
 
     def test_search_and_replace_api(self):
         q = urllib.parse.quote(self.book)

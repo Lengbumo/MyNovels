@@ -78,6 +78,7 @@ REWRITE_ACTIONS = {
     "rewrite": "改写",
     "deai": "去 AI 腔",
     "custom": "按要求修改",
+    "row": "重写表格行",
 }
 
 
@@ -1132,15 +1133,22 @@ def build_writing_pack(book, kind, path=None, extra="", selection="", action="",
         sel = (selection or "").strip()
         if not sel:
             raise UserError("请先选中要改写的一段")
-        if action == "custom":
+        if action == "row":
+            lines.append("请根据上面的书稿档案上下文和作者要求，重写下面「选中的表格行」。")
+            lines.append("要求：")
+            lines.append("- 只输出一行 Markdown 表格行，格式与选中的行一致：`| 单元格1 | 单元格2 | ... |`，列数与表头一致。")
+            lines.append("- 不要输出表头、分隔线、代码块围栏、标题或任何解释；单元格内不要出现 `|` 或换行。")
+            lines.append("- 只改作者要求涉及的内容；事实、人物关系和未要求改动的字段保持原样，不编造没有依据的信息。")
+        elif action == "custom":
             lines.append("请按下面「作者本次的补充要求」对「选中的片段」做修改，只输出修改后的片段，不要解释、不要加引号或小标题。")
             lines.append("程序只会把你要的这段写回原文，其它内容不会动：只改给出的「选中的片段」，不要输出小节标题（## …），不要输出其它小节或其它段落。")
         else:
             act_label = REWRITE_ACTIONS.get(action, "改写")
             lines.append(f"请对下面的「选中的片段」做一次{act_label}，只输出改写后的片段，不要解释、不要加引号或小标题。")
-        lines.append("要求：")
-        lines.append("- 保持原片段的人称、时态、事实、人物语气与上下文衔接，不改变剧情走向。")
-        lines.append("- 不要重复上下文里已经出现的内容，改写稿要能直接替换原片段。")
+        if action != "row":
+            lines.append("要求：")
+            lines.append("- 保持原片段的人称、时态、事实、人物语气与上下文衔接，不改变剧情走向。")
+            lines.append("- 不要重复上下文里已经出现的内容，改写稿要能直接替换原片段。")
     elif kind == "summary":
         if current is None:
             raise UserError("章节摘要只能用在正文章节上，请先在左侧选中一个章节")
@@ -1413,6 +1421,24 @@ def _apply_doc_edit(book, rel_norm, text):
     return payload
 
 
+def _normalize_table_row_output(text, target):
+    """把 AI 返回的表格行内容规整成一行合法 Markdown 表格；列数必须和原行一致。"""
+    target_cells = _table_cells(target)
+    if target_cells is None:
+        return text
+    width = len(target_cells)
+    candidates = []
+    for line in str(text or "").splitlines():
+        cells = _table_cells(line)
+        if cells is None or _is_table_sep(cells) or len(cells) != width:
+            continue
+        candidates.append(cells)
+    if not candidates:
+        raise UserError("AI 返回的内容不是一行表格（列数要和原表一致），请重试。")
+    clean = [str(c).replace("|", "／").replace("\n", " ").strip() for c in candidates[-1]]
+    return "| " + " | ".join(clean) + " |"
+
+
 def _apply_doc_rewrite(book, rel_norm, text, target, anchor):
     """改写档案文档（总纲 / 人物卡 / 伏笔…）里的一段：按 anchor 精确替换，只改这一段。"""
     doc_path = _doc_path(book, rel_norm)
@@ -1423,6 +1449,8 @@ def _apply_doc_rewrite(book, rel_norm, text, target, anchor):
     needle = (target or "").strip()
     if not needle:
         raise UserError("找不到要替换的原文片段，请重新选中后再试")
+    if _table_cells(needle) is not None:
+        text = _normalize_table_row_output(text, needle)
     new_body = _replace_anchor(body, needle, text.strip(), anchor)
     if new_body is None:
         if needle not in body:
@@ -1845,13 +1873,29 @@ def archive_overview(book):
         raw = _read_book_doc(bdir, fname)
         _, body = parse_frontmatter(raw)
         tables = parse_markdown_tables(body)
-        out.append({
-            "path": fname,
-            "label": label,
-            "tables": [{
+        body_lines = body.splitlines(keepends=True)
+        offsets = []
+        pos = 0
+        for ln in body_lines:
+            offsets.append(pos)
+            pos += len(ln)
+        table_out = []
+        for idx, t in enumerate(tables):
+            row_texts = []
+            row_anchors = []
+            for li in t["row_lines"]:
+                line = body_lines[li] if li < len(body_lines) else ""
+                content = line.rstrip("\r\n")
+                stripped = content.strip()
+                lead = content.find(stripped) if stripped else 0
+                start = offsets[li] + lead
+                row_texts.append(stripped)
+                row_anchors.append({"start": start, "end": start + len(stripped)})
+            table_out.append({
                 "index": idx, "heading": t["heading"], "headers": t["headers"], "rows": t["rows"],
-            } for idx, t in enumerate(tables)],
-        })
+                "row_texts": row_texts, "row_anchors": row_anchors,
+            })
+        out.append({"path": fname, "label": label, "tables": table_out})
     ledger = _read_book_doc(bdir, "02-伏笔与时间线.md")
     fores = parse_foreshadows(ledger)
     return {"sources": out, "foreshadows": fores, "pending": pending_foreshadows(fores)}
@@ -2233,9 +2277,58 @@ def search_book(book, query, scope="all", limit=SEARCH_LIMIT):
                 snippet = snippet + "…"
             matches.append({
                 "path": rel, "title": title, "kind": kind, "num": num,
-                "line": idx, "snippet": snippet, "count": count,
+                "line": idx, "col": pos, "snippet": snippet, "count": count,
             })
     return {"query": q, "total": total, "matches": matches, "truncated": truncated, "scope": scope}
+
+
+def replace_one_in_book(book, query, replacement, path, line, col=None):
+    """只替换指定行、指定列的这一处命中；返回写回前的原文，前端可据此撤销。"""
+    q = (query or "").strip()
+    if not q:
+        raise UserError("请输入要查找的内容")
+    if replacement is None:
+        replacement = ""
+    if len(q) > 100:
+        raise UserError("搜索内容太长了")
+    rel_norm = "/".join(_rel_parts(path or ""))
+    bdir = _book_dir(book)
+    target = next((t for t in _search_targets(bdir, "all") if t[0] == rel_norm), None)
+    if target is None:
+        raise NotFound("找不到这个文档")
+    try:
+        raw = _read_book_doc(bdir, rel_norm)
+    except OSError:
+        raise NotFound("找不到这个文档")
+    prefix, body = strip_frontmatter(raw)
+    lines = body.splitlines(keepends=True)
+    try:
+        line_no = int(line)
+    except (TypeError, ValueError):
+        raise UserError("行号不正确")
+    if line_no < 1 or line_no > len(lines):
+        raise UserError("这一行已经变过了，请重新搜索")
+    old_line = lines[line_no - 1]
+    content = old_line.rstrip("\r\n")
+    ending = old_line[len(content):]
+    low = content.lower()
+    ql = q.lower()
+    try:
+        col_no = int(col) if col is not None else low.find(ql)
+    except (TypeError, ValueError):
+        col_no = low.find(ql)
+    if col_no < 0 or content[col_no:col_no + len(q)].lower() != ql:
+        col_no = low.find(ql)
+    if col_no < 0:
+        raise UserError("这一处已经变过了，请重新搜索")
+    new_content = content[:col_no] + replacement + content[col_no + len(q):]
+    new_body = "".join(lines[:line_no - 1] + [new_content + ending] + lines[line_no:])
+    doc = write_doc(book, rel_norm, prefix + new_body, None)
+    return {
+        "ok": True, "query": q, "replacement": replacement, "replaced": 1,
+        "path": rel_norm, "line": line_no, "col": col_no,
+        "doc": doc, "prev_text": raw, "version": doc.get("version"),
+    }
 
 
 def replace_in_book(book, query, replacement, scope="all", paths=None):

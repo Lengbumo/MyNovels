@@ -37,7 +37,7 @@ import writing_control  # noqa: E402
 APP_ID = "mynovels"
 APP_NAME = "墨案"
 APP_SUBTITLE = "本地 AI 长篇写作台"
-APP_VERSION = "0.9.1"
+APP_VERSION = "0.9.2"
 MAX_BODY = 4 * 1024 * 1024
 MAX_UPLOAD = 300 * 1024 * 1024
 
@@ -827,6 +827,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = core.replace_in_book(
                     name, data.get("query", ""), data.get("replacement", ""),
                     scope=data.get("scope", "all"), paths=data.get("paths"),
+                )
+                return self._json({"result": result, "book": core.get_book(name)})
+            if rest == ["replace-one"] and method == "POST":
+                data = self._read_json()
+                result = core.replace_one_in_book(
+                    name, data.get("query", ""), data.get("replacement", ""),
+                    data.get("path", ""), data.get("line", 0), data.get("col"),
                 )
                 return self._json({"result": result, "book": core.get_book(name)})
             if rest == ["export"] and method == "GET":

@@ -137,7 +137,7 @@
       </div>
       <button class="icon-btn icon-btn-sm" id="asstClose" title="收起写作助手"><svg class="icon"><use href="#i-close"/></svg></button>
     </div>
-    <div class="asst-body">
+    <div class="asst-body" id="asstBody">
       <div class="seg seg-4" role="tablist" aria-label="选择要 AI 帮你做什么">
         <button type="button" role="tab" data-kind="outline" class="on">出细纲</button>
         <button type="button" role="tab" data-kind="continue">续写</button>
@@ -148,54 +148,66 @@
         <span id="rewriteText"></span>
         <button type="button" class="link-btn" id="rewriteCancel">取消这次改写</button>
       </div>
-      <div class="quick-acts" role="group" aria-label="更多写作任务">
-        <span class="quick-label">更多</span>
-        <button type="button" class="quick-btn" data-kind="section" title="按你的话微调大纲、人物这些档案里的某一部分，其它内容不动">微调</button>
-        <button type="button" class="quick-btn" data-kind="planning" title="根据当前想法和档案生成策划案，并填进总纲、人物关系、伏笔、时间线、分卷规划">策划案</button>
-        <button type="button" class="quick-btn" data-kind="summary">章节摘要</button>
-        <button type="button" class="quick-btn" data-kind="archive">档案变更候选</button>
-        <button type="button" class="quick-btn" data-kind="resume">续写恢复包</button>
-        <button type="button" class="quick-btn" data-kind="volume">卷纲</button>
-      </div>
-      <label class="field-label" for="extraNote">这次想特别交代的（可不填）</label>
+      <details class="asst-fold" id="asstMoreTasks">
+        <summary><span>更多任务</span><span class="fold-current" id="asstMoreLabel"></span><svg class="icon"><use href="#i-arrow"/></svg></summary>
+        <div class="quick-acts" role="group" aria-label="更多写作任务">
+          <button type="button" class="quick-btn" data-kind="section" title="按你的话微调大纲、人物这些档案里的某一部分，其它内容不动">微调</button>
+          <button type="button" class="quick-btn" data-kind="planning" title="根据当前想法和档案生成策划案，并填进总纲、人物关系、伏笔、时间线、分卷规划">策划案</button>
+          <button type="button" class="quick-btn" data-kind="summary">章节摘要</button>
+          <button type="button" class="quick-btn" data-kind="archive">档案变更候选</button>
+          <button type="button" class="quick-btn" data-kind="resume">续写恢复包</button>
+          <button type="button" class="quick-btn" data-kind="volume">卷纲</button>
+        </div>
+      </details>
 
-      <div class="step">
+      <div class="step" id="stepNote">
         <span class="step-num">1</span>
         <div class="step-body">
+          <label class="field-label" for="extraNote">这次想特别交代的（可不填）</label>
           <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…（可不填）"></textarea>
           <div class="sec-hint" id="secHint" hidden>
             <span class="sec-hint-text" id="secHintText"></span>
             <button type="button" class="link-btn" id="secHintPick">自己选范围…</button>
           </div>
           <div class="snippet-row"><button type="button" class="link-btn snippet-btn" id="snippetsBtn">常用指令模板…</button><button type="button" class="link-btn snippet-btn" id="taskTplBtn" title="任务类型 + 固定提示词，一键套用">我的任务模板…</button></div>
-          <button type="button" class="btn btn-primary btn-block" id="copyPackBtn"><svg class="icon"><use href="#i-copy"/></svg>复制写作包</button>
-          <p class="hint">去你常用的 AI 粘贴发送</p>
-          <p class="pack-meta" id="packMeta"></p>
-          <button type="button" class="link-btn" id="peekPackBtn">查看写作包内容</button>
+          <details class="asst-fold pack-fold" id="packMore">
+            <summary><span>写作包详情</span><span class="fold-current" id="packMoreLabel"></span><svg class="icon"><use href="#i-arrow"/></svg></summary>
+            <p class="pack-meta" id="packMeta"></p>
+            <button type="button" class="link-btn" id="peekPackBtn">查看写作包内容</button>
+          </details>
         </div>
       </div>
 
-      <div class="step">
+      <div class="step" id="stepReply">
         <span class="step-num">2</span>
         <div class="step-body">
-          <textarea id="aiReply" class="asst-input reply-input" title="点击展开大窗查看/粘贴（Esc 收回）" placeholder="点一下展开粘贴：把 AI 的回复放到这里…"></textarea>
-          <button type="button" class="btn btn-ink btn-block" id="applyBtn"><svg class="icon"><use href="#i-check"/></svg><span id="applyBtnText">存进《当前进度》</span></button>
+          <label class="field-label" for="aiReply">把 AI 的回复贴到这里</label>
+          <textarea id="aiReply" class="asst-input reply-input" rows="4" title="点击展开大窗查看/粘贴（Esc 收回）" placeholder="点一下展开粘贴：把 AI 的回复放到这里…"></textarea>
         </div>
       </div>
 
-      <div class="asst-or"><span>或者</span></div>
-      <div class="local-ai" id="localAI">
-        <div class="local-ai-head">
-          <span class="local-ai-title">直接写作</span>
-          <button type="button" class="link-btn local-ai-config" id="openAiConfigBtn">AI 设置</button>
+      <details class="asst-fold asst-direct" id="asstDirect">
+        <summary><span>直接用本机 AI</span><span class="fold-current">可跳过复制粘贴</span><svg class="icon"><use href="#i-arrow"/></svg></summary>
+        <div class="local-ai" id="localAI">
+          <div class="local-ai-head">
+            <span class="local-ai-title">直接写作</span>
+            <button type="button" class="link-btn local-ai-config" id="openAiConfigBtn">AI 设置</button>
+          </div>
+          <div class="ai-run-row">
+            <select id="aiEngineSelect" class="ai-engine-select" aria-label="选择 AI 来源" title="选择用哪个 AI 来写"></select>
+            <button type="button" class="btn btn-soft ai-run-btn" id="runAiBtn"><svg class="icon"><use href="#i-spark"/></svg><span id="runAiText">让 AI 直接写</span></button>
+          </div>
+          <p class="hint" id="localAiHint">写作包会自动带入创作总控规则，结果先放进上面的框里。</p>
+          <button type="button" class="link-btn task-log-link" id="taskLogBtn">最近写作记录</button>
         </div>
-        <div class="ai-run-row">
-          <select id="aiEngineSelect" class="ai-engine-select" aria-label="选择 AI 来源" title="选择用哪个 AI 来写"></select>
-          <button type="button" class="btn btn-soft ai-run-btn" id="runAiBtn"><svg class="icon"><use href="#i-spark"/></svg><span id="runAiText">让 AI 直接写</span></button>
-        </div>
-        <p class="hint" id="localAiHint">写作包会自动带入创作总控规则，结果先放进上面的框里。</p>
-        <button type="button" class="link-btn task-log-link" id="taskLogBtn">最近写作记录</button>
+      </details>
+    </div>
+    <div class="asst-sticky" id="asstSticky">
+      <div class="asst-sticky-main">
+        <button type="button" class="btn btn-primary" id="copyPackBtn"><svg class="icon"><use href="#i-copy"/></svg>复制写作包</button>
+        <button type="button" class="btn btn-ink" id="applyBtn"><svg class="icon"><use href="#i-check"/></svg><span id="applyBtnText">存进《当前进度》</span></button>
       </div>
+      <p class="hint asst-sticky-hint" id="copyPackHint">去你常用的 AI 粘贴发送，再把回复贴到第 2 步</p>
     </div>
   </aside>
   <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>

@@ -658,6 +658,50 @@ class ArchiveTableTests(CoreTestBase):
         with self.assertRaises(core.NotFound):
             core.update_table_row("测试之书", "00-总纲与世界观.md", "关键地点", 99, ["a"])
 
+    def test_archive_overview_exposes_row_text_and_anchor(self):
+        core.update_table_row("测试之书", "01-人物状态卡.md", "人物关系", 0, [
+            "林砚", "沈灯", "旧识", "信任", "同查灯会案", "第 1 章",
+        ])
+        data = core.archive_overview("测试之书")
+        src = next(s for s in data["sources"] if s["path"] == "01-人物状态卡.md")
+        table = next(t for t in src["tables"] if t["heading"] == "人物关系")
+        row_text = table["row_texts"][0]
+        anchor = table["row_anchors"][0]
+        self.assertIn("林砚", row_text)
+        raw = core.read_doc("测试之书", "01-人物状态卡.md")["text"]
+        _, body = core.strip_frontmatter(raw)
+        self.assertEqual(body[anchor["start"]:anchor["end"]], row_text)
+
+    def test_table_row_rewrite_pack_and_apply(self):
+        core.update_table_row("测试之书", "01-人物状态卡.md", "人物关系", 0, [
+            "林砚", "沈灯", "旧识", "信任", "同查灯会案", "第 1 章",
+        ])
+        data = core.archive_overview("测试之书")
+        src = next(s for s in data["sources"] if s["path"] == "01-人物状态卡.md")
+        table = next(t for t in src["tables"] if t["heading"] == "人物关系")
+        row_text = table["row_texts"][0]
+        anchor = table["row_anchors"][0]
+        pack = core.build_writing_pack(
+            "测试之书", "rewrite", "01-人物状态卡.md",
+            extra="关系更新为决裂", selection=row_text, action="row",
+        )
+        self.assertIn("选中的表格行", pack["pack"])
+        self.assertIn("只输出一行 Markdown 表格行", pack["pack"])
+        self.assertIn("关系更新为决裂", pack["pack"])
+        out = "```markdown\n| 林砚 | 沈灯 | 旧识 | 决裂 | 灯会案后分道 | 第 9 章 |\n```"
+        res = core.apply_generation(
+            "测试之书", "rewrite", "01-人物状态卡.md", out, target=row_text, anchor=anchor,
+        )
+        rows = [t for t in core.parse_markdown_tables(res["body"]) if t["heading"] == "人物关系"][0]["rows"]
+        self.assertEqual(rows[0][3], "决裂")
+        self.assertEqual(rows[0][5], "第 9 章")
+        self.assertNotIn("```", res["text"])
+        with self.assertRaises(core.UserError):
+            core.apply_generation(
+                "测试之书", "rewrite", "01-人物状态卡.md", "| 只有 | 两列 |",
+                target=rows[0] and row_text, anchor=anchor,
+            )
+
 
 class ConsistencyTests(CoreTestBase):
     def setUp(self):
