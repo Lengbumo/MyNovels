@@ -38,7 +38,7 @@ import self_update  # noqa: E402
 APP_ID = "mynovels"
 APP_NAME = "墨案"
 APP_SUBTITLE = "本地 AI 长篇写作台"
-APP_VERSION = "0.9.3"
+APP_VERSION = "0.9.4"
 MAX_BODY = 4 * 1024 * 1024
 MAX_UPLOAD = 300 * 1024 * 1024
 

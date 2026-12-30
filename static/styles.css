@@ -1390,7 +1390,7 @@ body.focus-mode .paper-wrap { padding-top: 30px; }
 body.focus-mode .focus-exit { display: inline-flex; }
 
 /* =====================================================================
-   选区浮条（朱批小笺） / 提灯浮层（点击右栏文本框放大）
+   选区浮条（朱批小笺） / 案头条（点击右栏文本框在稿纸列底部展开）
    ===================================================================== */
 
 /* ---------- 朱批小笺：选中文字后就地浮出 ---------- */
@@ -1453,60 +1453,41 @@ body.focus-mode .focus-exit { display: inline-flex; }
 .asst-input { cursor: text; }
 .asst-input:hover { border-color: var(--accent); }
 
-/* ---------- 提灯：点击右栏文本框后居中放大 ---------- */
-html.lift-open, html.lift-open body { overflow: hidden !important; }
-dialog.lift {
-  position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none;
-  margin: 0; padding: 0; border: none; background: transparent; overflow: hidden;
-}
-dialog.lift[open] { display: flex; align-items: center; justify-content: center; }
-dialog.lift::backdrop { background: transparent; }
-.lift-scrim {
-  position: fixed; inset: 0; z-index: 0;
-  background: rgba(20, 15, 8, .4);
-  backdrop-filter: blur(6px) saturate(.92);
-  -webkit-backdrop-filter: blur(6px) saturate(.92);
-}
+/* ---------- 案头条：点右栏交代/回复框，浮层停在稿纸列底部（把正文往上顶，不遮正文） ---------- */
+.lift { flex: none; padding: 0 22px 12px; }
+.lift[hidden] { display: none !important; }
 .lift-card {
-  position: relative; z-index: 2;
-  width: min(880px, calc(100vw - 96px));
-  height: min(72vh, 720px);
-  min-height: 320px;
-  display: flex; flex-direction: column; overflow: hidden;
-  border-radius: 18px;
+  position: relative; overflow: hidden;
+  display: flex; flex-direction: column;
+  border-radius: 16px 16px 13px 13px;
   border: 1px solid color-mix(in srgb, var(--line-strong) 78%, transparent);
-  background: color-mix(in srgb, var(--paper) 88%, transparent);
-  backdrop-filter: blur(22px) saturate(1.05);
-  -webkit-backdrop-filter: blur(22px) saturate(1.05);
-  box-shadow: 0 40px 90px -30px rgba(30, 20, 8, .55), 0 1px 0 rgba(255, 255, 255, .28) inset;
+  background: var(--paper);
+  box-shadow: 0 -20px 44px -30px rgba(46, 34, 12, .5), 0 1px 0 rgba(255, 255, 255, .28) inset;
 }
 .lift-card::before {
-  content: ""; position: absolute; left: 40px; top: 26px; bottom: 26px; width: 1px;
-  background: linear-gradient(to bottom, transparent, rgba(178, 58, 44, .26) 7%, rgba(178, 58, 44, .26) 93%, transparent);
+  content: ""; position: absolute; left: 17px; top: 12px; bottom: 12px; width: 1px;
+  background: linear-gradient(to bottom, transparent, rgba(178, 58, 44, .26) 10%, rgba(178, 58, 44, .26) 90%, transparent);
   pointer-events: none;
 }
-.lift-ghost {
-  position: fixed; z-index: 6; pointer-events: none;
-  background: var(--paper); border: 1px solid var(--line); border-radius: 9px;
-  box-shadow: 0 20px 44px -20px rgba(30, 20, 8, .5);
-  transform-origin: center center;
-}
-.lift-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px 10px 62px; }
-.lift-kicker { font-size: 10.5px; letter-spacing: .22em; color: var(--ink-3); }
-.lift-sub { font-size: 12px; color: var(--ink-3); margin-top: 5px; }
+.lift-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px 2px 28px; }
+.lift-head-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.lift-kicker { flex: none; font-size: 10.5px; letter-spacing: .22em; color: var(--ink-3); }
+.lift-sub { font-size: 11.5px; color: var(--ink-3); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lift-head-side { display: flex; align-items: center; gap: 10px; flex: none; }
 .lift-count { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); }
-.lift-close { width: 28px; height: 28px; border: none; border-radius: 8px; background: transparent; color: var(--ink-3); display: grid; place-items: center; }
+.lift-close { width: 26px; height: 26px; border: none; border-radius: 7px; background: transparent; color: var(--ink-3); display: grid; place-items: center; }
 .lift-close:hover { background: rgba(127, 110, 80, .12); color: var(--ink); }
-.lift-body { flex: 1; min-height: 0; display: flex; }
+.lift-close .icon { width: 15px; height: 15px; }
+.lift-body { display: flex; min-height: 0; }
 .asst-input.lift-textarea {
-  flex: 1 1 auto; width: 100%; height: auto; min-height: 0; padding: 6px 34px 14px 62px;
+  flex: 1 1 auto; width: 100%; height: auto; min-height: 46px; max-height: 32vh;
+  padding: 2px 20px 6px 28px; margin: 0;
   border: none; border-radius: 0; background: transparent; box-shadow: none;
-  resize: none; overflow-y: auto; font-size: 15.5px; line-height: 1.95;
+  resize: none; overflow-y: auto; font-size: 15px; line-height: 1.9;
 }
 .asst-input.lift-textarea:focus { border-color: transparent; box-shadow: none; }
-.asst-input.lift-textarea.reply-mode { font-family: var(--font-serif); font-size: 17px; line-height: 2.02; letter-spacing: .012em; }
-.lift-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px 16px 62px; border-top: 1px dashed var(--line); flex-wrap: wrap; }
+.asst-input.lift-textarea.reply-mode { font-family: var(--font-serif); font-size: 16.5px; line-height: 1.95; letter-spacing: .012em; }
+.lift-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 14px 10px 28px; border-top: 1px dashed var(--line); flex-wrap: wrap; }
 .lift-keys { display: flex; align-items: center; gap: 14px; font-size: 11.5px; color: var(--ink-3); }
 .lift-keys kbd { font-family: var(--font-mono); font-size: 10.5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; margin-right: 3px; background: var(--surface); color: var(--ink-2); }
 .lift-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
@@ -1520,11 +1501,11 @@ dialog.lift::backdrop { background: transparent; }
 }
 
 @media (max-width: 720px) {
-  .lift-card { width: calc(100vw - 24px); height: min(80vh, 720px); }
-  .lift-head { padding: 16px 16px 8px 30px; }
-  .lift-foot { padding: 10px 14px 14px 30px; }
-  .asst-input.lift-textarea { padding: 4px 18px 10px 30px; }
-  .lift-card::before { left: 18px; }
+  .lift { padding: 0 12px 10px; }
+  .lift-head { padding: 9px 12px 2px 24px; }
+  .lift-foot { padding: 6px 12px 9px 24px; }
+  .asst-input.lift-textarea { padding: 2px 14px 6px 24px; }
+  .lift-card::before { left: 14px; }
   .lift-keys { display: none; }
   .sel-slip-ask input { width: 160px; min-width: 100px; }
 }

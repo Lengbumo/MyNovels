@@ -186,6 +186,7 @@
   }
 
   function renderShelf() {
+    if (liftState) closeLift({ immediate: true });
     state.view = 'shelf';
     document.body.dataset.view = 'shelf';
     $('#shelfView').hidden = false;
@@ -2685,7 +2686,7 @@
     flashChangeBox(box);
   }
 
-  // ---------- 提灯：点击右栏文本框，居中放大 ----------
+  // ---------- 案头条：点右栏文本框，在稿纸列底部展开（把正文往上顶，不遮正文） ----------
   let liftState = null;
   const LIFT_META = {
     extraNote: { kicker: '写作交代', sub: '这次想特别交代的（可不填）', enterHint: '复制写作包' },
@@ -2724,27 +2725,16 @@
     return aiProviders().length ? 'run-ai' : 'copy-pack';
   }
 
-  function animateLiftShell(from, to, duration, easing, fadeOut, radiusFrom, radiusTo) {
-    const lift = $('#lift');
-    if (!lift) return null;
-    const g = document.createElement('div');
-    g.className = 'lift-ghost';
-    g.style.left = from.left + 'px';
-    g.style.top = from.top + 'px';
-    g.style.width = from.width + 'px';
-    g.style.height = from.height + 'px';
-    lift.appendChild(g);
-    const dx = (to.left + to.width / 2) - (from.left + from.width / 2);
-    const dy = (to.top + to.height / 2) - (from.top + from.height / 2);
-    const sx = Math.max(0.02, to.width / Math.max(1, from.width));
-    const sy = Math.max(0.02, to.height / Math.max(1, from.height));
-    const frames = [
-      { transform: 'translate(0px, 0px) scale(1, 1)', borderRadius: radiusFrom, opacity: 1 },
-      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: radiusTo, opacity: fadeOut ? 0 : 1 },
-    ];
-    let anim;
-    try { anim = g.animate(frames, { duration, easing }); } catch (e) { g.remove(); return null; }
-    return { el: g, anim };
+  /** 让底部交代框随输入长高：最小 46px（约两行），最多 32vh，再多就内部滚动。 */
+  function growLiftTextarea() {
+    const st = liftState;
+    if (!st) return;
+    const ta = st.ta;
+    const maxPx = Math.max(120, Math.round(window.innerHeight * 0.32));
+    ta.style.height = 'auto';
+    const full = ta.scrollHeight;
+    ta.style.height = Math.min(Math.max(full, 46), maxPx) + 'px';
+    ta.style.overflowY = full > maxPx + 1 ? 'auto' : 'hidden';
   }
 
   function openLift(id) {
@@ -2754,8 +2744,11 @@
     if (!ta || !lift) return;
     hideSelectionSlip(true);
     const meta = LIFT_META[id] || LIFT_META.extraNote;
-    const origin = ta.getBoundingClientRect();
-    liftState = { id, ta, parent: ta.parentNode, next: ta.nextSibling, origin, prevHeight: ta.style.height };
+    const wrap = $('#paperWrap');
+    const beforeH = wrap ? wrap.clientHeight : 0;
+    const wasAtBottom = !!wrap && (wrap.scrollTop + beforeH >= wrap.scrollHeight - 24);
+    liftState = { id, ta, parent: ta.parentNode, next: ta.nextSibling, prevHeight: ta.style.height, prevRows: ta.rows };
+    ta.rows = 1;   // 让高度由内容决定（否则 rows=4 会把空输入框撑成 4 行）
     $('#liftKicker').textContent = meta.kicker;
     $('#liftSub').textContent = meta.sub;
     $('#liftEnterHint').textContent = meta.enterHint;
@@ -2763,24 +2756,24 @@
     ta.classList.add('lift-textarea');
     ta.classList.toggle('reply-mode', id === 'aiReply');
     ta.style.height = '';
+    ta.style.overflowY = '';
     $('#liftBody').appendChild(ta);
+    lift.hidden = false;
+    // 浮层占住了稿纸列底部，正文区变矮：原本贴底阅读的保持在底部（原本最底下一行仍可见），
+    // 其余情况保持 scrollTop 不动，正在看的那几行不会跳走。
+    if (wrap && beforeH) {
+      const maxTop = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+      wrap.scrollTop = wasAtBottom ? maxTop : Math.min(wrap.scrollTop, maxTop);
+    }
     updateLiftCount();
-    document.documentElement.classList.add('lift-open');
-    lift.showModal();
+    growLiftTextarea();
 
     const card = $('#liftCard');
-    const r1 = card.getBoundingClientRect();
-    const scrim = $('#liftScrim');
-    if (prefersReducedMotion()) {
-      try { card.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' }); } catch (e) {}
-    } else {
-      try { scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: 'ease-out', fill: 'both' }); } catch (e) {}
-      const shell = animateLiftShell(origin, r1, 400, 'cubic-bezier(.16,1,.3,1)', true, '9px', '18px');
-      if (shell) shell.anim.finished.then(() => shell.el.remove()).catch(() => shell.el.remove());
+    if (!prefersReducedMotion() && card) {
       try {
-        card.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
-          { duration: 220, delay: 180, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'both' });
-      } catch (e) {}
+        card.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
+          { duration: 280, easing: 'cubic-bezier(.16,1,.3,1)' });
+      } catch (e) { /* 忽略：不支持 WAAPI 的旧内核直接显示 */ }
     }
     setTimeout(() => {
       if (!liftState) return;
@@ -2788,7 +2781,7 @@
     }, 60);
   }
 
-  function closeLift() {
+  function closeLift(opts = {}) {
     return new Promise((resolve) => {
       const st = liftState;
       const lift = $('#lift');
@@ -2796,15 +2789,14 @@
       liftState = null;   // 防重入
       const ta = st.ta;
       const card = $('#liftCard');
-      const from = card.getBoundingClientRect();
-      ta.classList.remove('lift-textarea', 'reply-mode');
-      ta.style.height = st.prevHeight || '';
-      if (st.next && st.next.parentNode === st.parent) st.parent.insertBefore(ta, st.next);
-      else st.parent.appendChild(ta);
-      document.documentElement.classList.remove('lift-open');
-
-      const finish = () => {
-        try { lift.close(); } catch (e) {}
+      const restore = () => {
+        ta.classList.remove('lift-textarea', 'reply-mode');
+        ta.style.height = st.prevHeight || '';
+        ta.style.overflowY = '';
+        ta.rows = st.prevRows || 4;
+        if (st.next && st.next.parentNode === st.parent) st.parent.insertBefore(ta, st.next);
+        else st.parent.appendChild(ta);
+        lift.hidden = true;
         try { ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); } catch (e) {}
         ta.classList.remove('is-returned');
         void ta.offsetWidth;
@@ -2812,22 +2804,22 @@
         setTimeout(() => ta.classList.remove('is-returned'), 1300);
         resolve();
       };
-
-      if (prefersReducedMotion()) {
-        try {
-          card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, easing: 'ease-in' }).finished.then(finish).catch(finish);
-        } catch (e) { finish(); }
-        return;
-      }
-      const to = ta.getBoundingClientRect();
-      const scrim = $('#liftScrim');
+      if (opts && opts.immediate) { restore(); return; }
+      if (prefersReducedMotion() || !card || typeof card.animate !== 'function') { restore(); return; }
+      let finished = false;
+      let anim = null;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        try { if (anim) anim.cancel(); } catch (e) { /* 忽略 */ }
+        restore();
+      };
       try {
-        card.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(8px)' }], { duration: 120, easing: 'ease-out', fill: 'forwards' });
-        scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease-in', fill: 'forwards' });
-      } catch (e) {}
-      const shell = animateLiftShell(from, to, 280, 'cubic-bezier(.2,0,0,1)', false, '18px', '9px');
-      if (shell) shell.anim.finished.then(() => { shell.el.remove(); finish(); }).catch(() => { try { shell.el.remove(); } catch (e) {} finish(); });
-      else setTimeout(finish, 180);
+        anim = card.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(10px)' }],
+          { duration: 140, easing: 'ease-in', fill: 'forwards' });
+        anim.finished.then(finish).catch(finish);
+      } catch (e) { finish(); return; }
+      setTimeout(finish, 240);   // 兜底：动画事件丢失时也能收回
     });
   }
 
@@ -2850,11 +2842,13 @@
   function bindLiftUI() {
     const lift = $('#lift');
     if (!lift) return;
-    lift.addEventListener('click', (e) => {
-      if (e.target === lift || e.target === $('#liftScrim')) closeLift();
-    });
-    lift.addEventListener('cancel', (e) => { e.preventDefault(); closeLift(); });
     lift.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeLift();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         runLiftAction(liftPrimaryAction());
@@ -2872,7 +2866,10 @@
         if ((ta.selectionEnd || 0) !== (ta.selectionStart || 0)) return;   // 正在拖选文字，不展开
         openLift(id);
       });
-      ta.addEventListener('input', updateLiftCount);
+      ta.addEventListener('input', () => {
+        updateLiftCount();
+        growLiftTextarea();
+      });
     });
   }
 
@@ -5940,14 +5937,15 @@
           gotoAdjacentChapter(e.key === ']' ? 1 : -1);
         }
       }
-      if (e.key === 'Escape' && document.body.classList.contains('focus-mode') && !modal.open) {
-        setFocusMode(false);
+      if (e.key === 'Escape' && !modal.open) {
+        if (liftState) { e.preventDefault(); closeLift(); return; }
+        if (document.body.classList.contains('focus-mode')) setFocusMode(false);
       }
     });
 
     window.addEventListener('resize', () => {
       clearTimeout(window.__mnResize);
-      window.__mnResize = setTimeout(() => { autoGrow(); applySidebarOpen(); hideSelectionSlip(); }, 150);
+      window.__mnResize = setTimeout(() => { autoGrow(); applySidebarOpen(); hideSelectionSlip(); growLiftTextarea(); }, 150);
     });
     document.addEventListener('visibilitychange', () => { if (document.hidden && state.doc && state.dirty) saveNow(); });
     window.addEventListener('beforeunload', (e) => {

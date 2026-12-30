@@ -117,6 +117,29 @@
         <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="从这里开始写这一章…"></textarea>
       </div>
     </div>
+    <!-- 案头条：点右栏交代/回复框后在稿纸列底部展开，把正文往上顶（不遮正文） -->
+    <section id="lift" class="lift" aria-label="展开编辑" hidden>
+      <div class="lift-card" id="liftCard">
+        <header class="lift-head">
+          <div class="lift-head-copy">
+            <p class="lift-kicker" id="liftKicker">写作交代</p>
+            <p class="lift-sub" id="liftSub">这次想特别交代的（可不填）</p>
+          </div>
+          <div class="lift-head-side">
+            <span class="lift-count" id="liftCount">0 字</span>
+            <button type="button" class="lift-close" id="liftClose" title="收起（Esc）" aria-label="收起"><svg class="icon"><use href="#i-close"/></svg></button>
+          </div>
+        </header>
+        <div class="lift-body" id="liftBody"></div>
+        <footer class="lift-foot">
+          <div class="lift-keys">
+            <span><kbd>Esc</kbd> 收起</span>
+            <span><kbd>⌘</kbd><kbd>↵</kbd> <span id="liftEnterHint">复制写作包</span></span>
+          </div>
+          <div class="lift-actions" id="liftActions"></div>
+        </footer>
+      </div>
+    </section>
     <footer class="statusbar">
       <span id="wordCount">0 字</span>
       <span class="status-sep" id="goalSep"></span>
@@ -164,7 +187,7 @@
         <span class="step-num">1</span>
         <div class="step-body">
           <label class="field-label" for="extraNote">这次想特别交代的（可不填）</label>
-          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击展开大窗编辑（Esc 收回）" placeholder="点一下展开写：比如节奏再快一点…（可不填）"></textarea>
+          <textarea id="extraNote" class="asst-input note-input" rows="4" title="点击在底部展开编辑（Esc 收起）" placeholder="点一下在底部展开写：比如节奏再快一点…（可不填）"></textarea>
           <div class="sec-hint" id="secHint" hidden>
             <span class="sec-hint-text" id="secHintText"></span>
             <button type="button" class="link-btn" id="secHintPick">自己选范围…</button>
@@ -182,7 +205,7 @@
         <span class="step-num">2</span>
         <div class="step-body">
           <label class="field-label" for="aiReply">把 AI 的回复贴到这里</label>
-          <textarea id="aiReply" class="asst-input reply-input" rows="4" title="点击展开大窗查看/粘贴（Esc 收回）" placeholder="点一下展开粘贴：把 AI 的回复放到这里…"></textarea>
+          <textarea id="aiReply" class="asst-input reply-input" rows="4" title="点击在底部展开查看/粘贴（Esc 收起）" placeholder="点一下在底部展开粘贴：把 AI 的回复放到这里…"></textarea>
         </div>
       </div>
 
@@ -213,30 +236,6 @@
   <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
   <button type="button" class="btn btn-ghost btn-sm focus-exit" id="focusExitBtn" title="退出专注模式（Esc）">退出专注（Esc）</button>
 </main>
-
-<dialog id="lift" class="lift" aria-label="放大编辑">
-  <div class="lift-scrim" id="liftScrim"></div>
-  <section class="lift-card" id="liftCard">
-    <header class="lift-head">
-      <div class="lift-head-copy">
-        <p class="lift-kicker" id="liftKicker">写作交代</p>
-        <p class="lift-sub" id="liftSub">这次想特别交代的（可不填）</p>
-      </div>
-      <div class="lift-head-side">
-        <span class="lift-count" id="liftCount">0 字</span>
-        <button type="button" class="lift-close" id="liftClose" title="收起（Esc）" aria-label="收起"><svg class="icon"><use href="#i-close"/></svg></button>
-      </div>
-    </header>
-    <div class="lift-body" id="liftBody"></div>
-    <footer class="lift-foot">
-      <div class="lift-keys">
-        <span><kbd>Esc</kbd> 收起</span>
-        <span><kbd>⌘</kbd><kbd>↵</kbd> <span id="liftEnterHint">复制写作包</span></span>
-      </div>
-      <div class="lift-actions" id="liftActions"></div>
-    </footer>
-  </section>
-</dialog>
 
 <div class="sel-slip" id="selSlip" role="toolbar" aria-label="对选中文字的操作" hidden>
   <div class="sel-slip-main">
