@@ -94,12 +94,12 @@ def current_target():
 
 def install_block_reason():
     """不能应用内安装时的中文原因；可以安装返回空字符串。"""
-    kind = platform_kind()
-    if not kind:
-        return "当前系统暂不支持应用内更新，请到发布页手动下载"
     target = current_target()
     if target is None:
         return "当前是源码运行，不能自动替换自身；请复制下载地址手动安装"
+    kind = platform_kind()
+    if not kind:
+        return "当前系统暂不支持应用内更新，请到发布页手动下载"
     if kind == "macos" and "AppTranslocation" in str(target):
         return "应用正在系统临时隔离位置运行，请先把「墨案」拖到「应用程序」文件夹再更新"
     parent = target.parent
