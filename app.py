@@ -33,11 +33,12 @@ import exporter  # noqa: E402
 import backup  # noqa: E402
 import sample  # noqa: E402
 import writing_control  # noqa: E402
+import self_update  # noqa: E402
 
 APP_ID = "mynovels"
 APP_NAME = "墨案"
 APP_SUBTITLE = "本地 AI 长篇写作台"
-APP_VERSION = "0.9.2"
+APP_VERSION = "0.9.3"
 MAX_BODY = 4 * 1024 * 1024
 MAX_UPLOAD = 300 * 1024 * 1024
 
@@ -673,7 +674,14 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[1] == "diagnostics" and method == "GET":
             return self._json(diagnostics())
         if len(parts) == 2 and parts[1] == "update-check" and method == "GET":
-            return self._json(check_update())
+            data = check_update()
+            data["can_install"] = self_update.can_install()
+            data["install_reason"] = self_update.install_block_reason()
+            return self._json(data)
+        if len(parts) == 2 and parts[1] == "update-install" and method == "POST":
+            return self._json(self_update.start(check_update()))
+        if len(parts) == 3 and parts[1] == "update-install" and parts[2] == "status" and method == "GET":
+            return self._json(self_update.status())
         if len(parts) == 2 and parts[1] == "reveal" and method == "POST":
             data = self._read_json()
             target = data.get("book")

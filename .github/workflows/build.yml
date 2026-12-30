@@ -108,18 +108,29 @@ jobs:
         with:
           name: mokean-macos
           path: release
+      - name: Build release notes from CHANGELOG
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          python3 packaging/release_notes.py "$TAG" > release-notes.md \
+            || echo "::warning::CHANGELOG.md 中没有 $TAG 的更新条目，回退为 GitHub 自动生成的说明"
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.rel.outputs.tag }}
         run: |
           ls -la release
+          NOTES_ARGS=(--generate-notes)
+          if [ -s release-notes.md ]; then NOTES_ARGS=(--notes-file release-notes.md); fi
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "墨案 $TAG" --generate-notes
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "墨案 $TAG" "${NOTES_ARGS[@]}"
             else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "墨案 $TAG" --generate-notes
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "墨案 $TAG" "${NOTES_ARGS[@]}"
             fi
+          elif [ -s release-notes.md ]; then
+            # 已存在的 Release（同一版本重跑 CI）也要把正文换成最新的 CHANGELOG 内容
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           fi
           # 删掉 Release 里不属于本次产物的旧 zip 资产（按 asset id 删，避免旧文件名以 - 开头被当成参数）
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \

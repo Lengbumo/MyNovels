@@ -78,7 +78,8 @@
       modalCard.className = 'modal-card';
     }
   });
-  modal.addEventListener('click', (e) => { if (e.target === modal) modal.close(); });
+  modal.addEventListener('click', (e) => { if (state.updateBusy) return; if (e.target === modal) modal.close(); });
+  modal.addEventListener('cancel', (e) => { if (state.updateBusy) e.preventDefault(); });
 
   function toast(msg, opts = {}) {
     const root = $('#toastRoot');
@@ -128,6 +129,7 @@
     dirty: false,
     saving: false,
     saveTimer: null,
+    updateBusy: false,
     theme: 'paper',
     sidebarOpen: true,
     outlineOpen: true,
@@ -5452,6 +5454,136 @@
     } catch (e) { /* 静默忽略 */ }
   }
 
+  /** 把 Release 正文（CHANGELOG 段落）渲染成小列表：`- 条目` → li，反引号 → code，其余按段落。 */
+  function renderUpdateNotes(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    const inline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+    const blocks = [];
+    let list = [];
+    let para = [];
+    const flushList = () => {
+      if (!list.length) return;
+      blocks.push(`<ul>${list.map((s) => `<li>${inline(s)}</li>`).join('')}</ul>`);
+      list = [];
+    };
+    const flushPara = () => {
+      if (!para.length) return;
+      blocks.push(`<p>${para.map(inline).join('<br>')}</p>`);
+      para = [];
+    };
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) { flushPara(); continue; }
+      if (/^#{1,6}\s+/.test(line)) { flushPara(); flushList(); continue; }
+      const item = /^[-*]\s+(.+)$/.exec(line);
+      if (item) { flushPara(); list.push(item[1]); continue; }
+      flushList(); para.push(line);
+    }
+    flushList(); flushPara();
+    return blocks.length ? `<div class="update-notes">${blocks.join('')}</div>` : '';
+  }
+
+  let updatePollTimer = null;
+  function stopUpdatePoll() {
+    if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; }
+  }
+
+  function paintUpdateProgress(st) {
+    const stepEl = $('#updateStep');
+    const barEl = $('#updateBar');
+    const fillEl = $('#updateBarFill');
+    const metaEl = $('#updateMeta');
+    if (!stepEl || !barEl || !fillEl) return;
+    const pct = Math.max(0, Math.min(100, Number(st.percent) || 0));
+    const mb = (n) => (Number(n || 0) / 1048576).toFixed(1);
+    barEl.classList.remove('is-indeterminate');
+    if (st.state === 'downloading') {
+      const total = Number(st.total) || 0;
+      stepEl.textContent = `正在下载 v${st.version || ''}…`;
+      if (total) {
+        fillEl.style.width = pct + '%';
+        metaEl.textContent = `${pct}% · ${mb(st.received)} / ${mb(total)} MB`;
+      } else {
+        barEl.classList.add('is-indeterminate');
+        fillEl.style.width = '';
+        metaEl.textContent = `已下载 ${mb(st.received)} MB`;
+      }
+    } else if (st.state === 'extracting') {
+      stepEl.textContent = '正在解压并校验更新包…';
+      fillEl.style.width = '100%';
+      metaEl.textContent = '';
+    } else if (st.state === 'applying') {
+      stepEl.textContent = '更新已就绪，正在重启墨案…';
+      fillEl.style.width = '100%';
+      metaEl.textContent = '窗口会自动关闭并重新打开，稍等几秒。';
+    }
+  }
+
+  function updateProgressView() {
+    openModal(`<h2>正在更新</h2>
+      <p class="update-step" id="updateStep">正在准备下载更新包…</p>
+      <div class="update-bar" id="updateBar"><i id="updateBarFill"></i></div>
+      <p class="update-meta" id="updateMeta"></p>
+      <p class="hint">下载完成后会自动解压、校验并替换为新版本，装好后自动重启；书稿存在文档目录里，不会丢。</p>`,
+      null, { className: 'modal-card-update', focusFirst: false, onClose: stopUpdatePoll });
+  }
+
+  function showUpdateError(data, message) {
+    state.updateBusy = false;
+    stopUpdatePoll();
+    const canGo = !!(data && data.url);
+    openModal(`<h2>更新没有完成</h2>
+      <p class="modal-text">${esc(message || '更新失败，请稍后再试')}</p>
+      <p class="hint">旧版本没有被替换，书稿不受影响。可以重试，或到网页手动下载。</p>
+      <div class="modal-actions">
+        ${canGo ? '<button type="button" class="btn btn-ghost btn-sm" id="updateOpenBtn">去网页下载</button>' : ''}
+        <button type="button" class="btn btn-ghost btn-sm" id="updateRetryBtn">重试</button>
+        <button type="button" class="btn btn-primary" data-close>关闭</button>
+      </div>`, (root) => {
+      const retry = root.querySelector('#updateRetryBtn');
+      if (retry) retry.addEventListener('click', () => startUpdateInstall(data));
+      const openBtn = root.querySelector('#updateOpenBtn');
+      if (openBtn) openBtn.addEventListener('click', () => openExternalUrl(data.page_url || data.url));
+    }, { className: 'modal-card-update', focusFirst: false });
+  }
+
+  function startUpdatePoll(data) {
+    stopUpdatePoll();
+    let last = 'downloading';
+    const tick = async () => {
+      let st;
+      try { st = await api('/api/update-install/status'); }
+      catch (e) {
+        if (last === 'applying') return;  // 旧进程退出时本地服务先断开，属预期
+        stopUpdatePoll();
+        showUpdateError(data, e.message || '读取更新进度失败');
+        return;
+      }
+      if (st.state === 'error') {
+        showUpdateError(data, st.error || '更新失败，请稍后再试');
+        return;
+      }
+      if (st.state === 'idle') return;
+      last = st.state;
+      paintUpdateProgress(st);
+    };
+    updatePollTimer = setInterval(tick, 500);
+    tick();
+  }
+
+  async function startUpdateInstall(data) {
+    try { await saveNow(); } catch (e) { /* 保存失败也继续：书稿在磁盘上不会因更新丢失 */ }
+    state.updateBusy = true;
+    let res;
+    try { res = await api('/api/update-install', { method: 'POST' }); }
+    catch (e) { showUpdateError(data, e.message || '更新没有启动'); return; }
+    if (!res || !res.ok) { showUpdateError(data, (res && res.reason) || '更新没有启动'); return; }
+    updateProgressView();
+    paintUpdateProgress({ state: 'downloading', version: data.latest, percent: 0, received: 0, total: 0 });
+    startUpdatePoll(data);
+  }
+
   async function checkUpdate() {
     let data;
     try { data = await api('/api/update-check'); }
@@ -5461,6 +5593,8 @@
       const has = !!(data.enabled && !data.error && data.has_update);
       ub.classList.toggle('has-update', has);
     }
+    const canGo = data.enabled && !data.error && data.has_update && data.url;
+    const canInstall = !!(canGo && data.can_install);
     let body;
     if (!data.enabled) {
       body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。这个版本没有配置更新地址（正式发布版会通过 GitHub 发布页检查新版本）。</p>`;
@@ -5468,20 +5602,25 @@
       body = `<p class="modal-text">当前版本 <b>v${esc(data.current)}</b>。${esc(data.error)}<br>可以稍后再试，或直接到发布页看看。</p>`;
     } else if (data.has_update) {
       body = `<p class="modal-text">发现新版本 <b>v${esc(data.latest)}</b>（当前 v${esc(data.current)}）。</p>
-        ${data.notes ? `<pre class="update-notes">${esc(data.notes)}</pre>` : ''}
-        ${data.url ? `<p class="update-url">下载地址：<code id="updateUrlText">${esc(data.url)}</code></p>` : ''}
-        <p class="hint">下载后解压，把旧的「墨案」替换掉就行；书稿存在文档目录里，不会丢。</p>`;
+        ${renderUpdateNotes(data.notes)}
+        ${canInstall
+          ? '<p class="hint">点「立即更新」会在应用内下载并校验更新包，替换后自动重启；书稿存在文档目录里，不会丢。</p>'
+          : `${data.url ? `<p class="update-url">下载地址：<code id="updateUrlText">${esc(data.url)}</code></p>` : ''}
+        <p class="hint">下载后解压，把旧的「墨案」替换掉就行；书稿存在文档目录里，不会丢。</p>`}`;
     } else {
       body = `<p class="modal-text">当前已经是最新版本 <b>v${esc(data.current)}</b>。</p>`;
     }
-    const canGo = data.enabled && !data.error && data.has_update && data.url;
     openModal(`<h2>检查更新</h2>${body}
       <div class="modal-actions">
         ${canGo ? '<button type="button" class="btn btn-ghost btn-sm" id="updateCopyBtn">复制下载地址</button>' : ''}
-        ${canGo && data.url_mirror ? '<button type="button" class="btn btn-ghost btn-sm" id="updateMirrorBtn" title="走 gh-proxy 加速镜像下载（国内网络更快）">加速下载</button>' : ''}
-        ${canGo ? '<button type="button" class="btn btn-primary" id="updateOpenBtn"><svg class="icon"><use href="#i-download"/></svg>下载新版本</button>' : ''}
+        ${canGo && !canInstall && data.url_mirror ? '<button type="button" class="btn btn-ghost btn-sm" id="updateMirrorBtn" title="走 gh-proxy 加速镜像下载（国内网络更快）">加速下载</button>' : ''}
+        ${canInstall
+          ? '<button type="button" class="btn btn-primary" id="updateInstallBtn"><svg class="icon"><use href="#i-download"/></svg>立即更新</button>'
+          : (canGo ? '<button type="button" class="btn btn-primary" id="updateOpenBtn"><svg class="icon"><use href="#i-download"/></svg>下载新版本</button>' : '')}
         <button type="button" class="btn ${canGo ? 'btn-ghost' : 'btn-primary'}" data-close>关闭</button>
       </div>`, (root) => {
+      const installBtn = root.querySelector('#updateInstallBtn');
+      if (installBtn) installBtn.addEventListener('click', () => startUpdateInstall(data));
       const openBtn = root.querySelector('#updateOpenBtn');
       if (openBtn) openBtn.addEventListener('click', () => openExternalUrl(data.page_url || data.url));
       const mirrorBtn = root.querySelector('#updateMirrorBtn');

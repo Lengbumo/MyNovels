@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -635,6 +636,21 @@ class ApiTests(unittest.TestCase):
         self.assertIn("第二段续写开始。", events[-1]["text"])
         self.assertEqual(events[-1]["usage"].get("total_tokens"), 12)
         self.assertTrue(any(e.get("type") == "segment" for e in events))
+
+    def test_update_endpoints_expose_install_fields(self):
+        code, st = self.request("GET", "/api/update-install/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(st["state"], "idle")
+        fake = {"enabled": True, "current": "0.0.1", "latest": "9.9.9", "has_update": True,
+                "url": "https://example.com/a.zip", "page_url": "https://example.com/page"}
+        with patch.object(appmod, "check_update", return_value=dict(fake)), \
+             patch.object(appmod.self_update, "can_install", return_value=True), \
+             patch.object(appmod.self_update, "install_block_reason", return_value=""):
+            code, data = self.request("GET", "/api/update-check")
+        self.assertEqual(code, 200)
+        self.assertTrue(data["can_install"])
+        self.assertEqual(data["install_reason"], "")
+        self.assertEqual(data["latest"], "9.9.9")
 
     def test_unknown_book_404_and_bad_json_400(self):
         code, data = self.request("GET", "/api/books/" + urllib.parse.quote("不存在的书"))
